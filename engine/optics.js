@@ -479,7 +479,7 @@ export const opticsGLSL = /* glsl */`
     // its centre does. Project the first intersection with the hull
     // ellipsoid. Beyond its tangent keep the closest point so the
     // alpha mask can still resolve a paddle, rail or seated figure.
-    if(vWorld.z>154. && dot(vHull,vHull)<144. && incident.y>.003){
+    if(dot(vHull,vHull)<144. && incident.y>.003){
       vec2 dir=vec2(dot(incident.xz,vec2(hullPose.w,-hullPose.z)),dot(incident.xz,hullPose.zw));
       vec3 scale=motor?vec3(1.16,.48,1.36):vec3(2.,.72,1.78);
       vec3 q=vec3(vHull,motor?-.38:-.26)*scale, ray=vec3(dir,upward.y)*scale;

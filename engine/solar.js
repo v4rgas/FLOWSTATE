@@ -27,13 +27,16 @@ export function setSunDirection(out,{params,game,nav,study}){
     return true;
   }
   const downstream=game.active||nav.index===3||study?.active;
-  const lake=downstream&&(!game.active||game.lake);
+  // One light for the whole run. Reaching the lake must not cut the sun.
+  const lake=downstream;
   const cove=!game.active&&nav.index===5;
   const pool=!game.active&&nav.index===0;
   const bank=!game.active&&(nav.index===1||nav.index===4);
   const {warm,storm,noon}=params;
   const y=params.sunY??(study?.bank ? .49 : noon ? .812 : storm ? .413 :
-    warm ? (lake ? .132 : bank ? .243 : .187) :
+    // Ten degrees keeps the run backlit and golden while the sun still
+    // clears the pines onto the water.
+    warm ? (lake ? .174 : bank ? .243 : .187) :
     lake ? .249 : cove ? .318 : bank ? .579 : game.active ? .48 : pool ? .456 : .367);
   const x=params.sunX??(study?.bank ? -.277 : noon ? (downstream ? -.374 : .396) :
     lake ? -.351 : cove ? .736 : bank ? -.54 : game.active ? .33 : pool ? .084 : .132);

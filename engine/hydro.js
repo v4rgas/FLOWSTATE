@@ -29,6 +29,9 @@ const threshold = sizes.map((d,g) => g === 0 ? .55 : .045*1650*9.81*d);
 const capacity = [48e-6, 1.6e-6, .52e-6]; // equivalent bed volume / water volume
 const inlet = [11e-6, .85e-6, .07e-6];
 
+// The river's discharge as a multiple of 60 m³/s. At 1.25 (75 m³/s) the
+// rapid runs at 5-8 m/s: a careful line survives it and a lazy one does not.
+export const riverFlow=1.25;
 export function createHydro({strata=false,cutbank=false,rooted=true,bedload=false,bends=false,narrows=false,plunge=false,plungeStart=null}={}) {
   const grid = {
     nx, nz, vx: field(), vz: field(), wave: field(), turbulence: field(), foam: field(),

@@ -1,6 +1,6 @@
 import * as T from '../node_modules/three/build/three.module.js';
 import {createStage} from './stage.js';
-import {createHydro} from './hydro.js';
+import {createHydro,riverFlow} from './hydro.js';
 import {createLandscape} from './landscape.js';
 import {createForest} from './forest.js';
 import {createAquatic} from './aquatic.js';
@@ -51,9 +51,13 @@ export async function createSierra(canvas,input,{progress=()=>{},worker=true,can
   renderer.debug.onShaderError=()=>{shaderFailure=true};
   const motion=matchMedia('(prefers-reduced-motion: reduce)');
   ctx.reducedMotion=motion.matches;
-  const params=ctx.params={flow:1,speed:1,sediment:1,fromLake:true,wind:.5,weather:'morning',
+  const params=ctx.params={flow:riverFlow,speed:1,sediment:1,fromLake:true,wind:.5,weather:'evening',
     view:'natural',erosion:true,paused:false,blur:motion.matches?0:.49,drops:!motion.matches,
-    warm:0,noon:0,storm:0,haze:1,clarity:1,polar:false};
+    warm:1,noon:0,storm:0,haze:1,clarity:1,polar:false};
+  // warm: a low golden sun ahead of the paddler for the whole descent.
+  // The chase camera looks down the river into it, so spray and wave
+  // crests are backlit and boulders cast long shadows back up the river.
+
   // Start one loading batch before yielding between construction stages.
   // Otherwise the first group of maps can finish before the next is queued.
   const assets=ctx.assets=new T.LoadingManager();
@@ -83,8 +87,8 @@ export async function createSierra(canvas,input,{progress=()=>{},worker=true,can
   if(missing.length)throw Error('Could not load '+missing.join(', '));
 
   const start=()=>{
-    game.fitChase(false)
-    game.startLake()
+    game.fitChase()
+    game.start()
     ctx.water.clearStones()
     ctx.water.clearFoam?.()
     ctx.invalidate(true)
@@ -150,5 +154,5 @@ export async function createSierra(canvas,input,{progress=()=>{},worker=true,can
   }
   check();
 
-  return {frame,game,dispose,resize(){ctx.resize();game.fitChase(false);ctx.invalidate(true)}}
+  return {frame,game,dispose,restart:start,resize(){ctx.resize();game.fitChase();ctx.invalidate(true)}}
 }

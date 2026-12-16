@@ -1,0 +1,258 @@
+// Planar rigid-body dynamics for a touring kayak with its paddler.
+// Units: metres, seconds, kilograms, newtons. Yaw follows three.js
+// rotation.y: forward is (sin yaw, cos yaw) and port is (cos yaw, -sin yaw).
+// A point at offset (rx,rz) from the cockpit moves at turn*(rz,-rx), and a
+// force (fx,fz) there gives the torque rz*fx-rx*fz.
+import {center,width,level,depth,clamp,noise,rocks,TOE} from './world.js'
+
+const hull={
+  weight:100*9.81, // boat and paddler, N. Gravity acts on the dry mass
+  surgeMass:110,   // plus ~5% added mass
+  swayMass:190,    // a slender hull drags a lot of water when moved sideways
+  inertia:48,      // yaw moment of inertia including added inertia, kg m²
+  surge:[2,7],     // linear N/(m/s) and quadratic N/(m/s)² resistance
+  sway:[30,200],   // the whole hull's lateral resistance, shared by strips
+  yaw:[2,4],       // end effects the strips miss, N m/(rad/s) and N m/(rad/s)²
+  draft:.12,       // keel depth: a bed shallower than this carries part of the weight
+  ride:.08,        // the rounded chine rides onto a rock standing less than this proud
+  gravel:.25,      // Coulomb friction of polyethylene on wet, algae-slick gravel and rock
+  restitution:.15, // polyethylene on granite barely bounces
+  friction:.35     // wet plastic sliding on rock
+}
+// Strip theory: each strip resists the sideways water speed at its own
+// station. The current under the bow and the stern differs across an eddy
+// line, so it turns the hull. Arms are metres forward of the cockpit, at
+// the centroid of each third's underwater profile. Rocker lifts the ends,
+// so the centroids sit well inside the 1.38 m half-length and the hull
+// can still pivot. The shares of lateral area put the centre of
+// resistance 0.13 m aft, which keeps the hull tracking its course.
+export const strips=[[.7,.25],[-.15,.45],[-.8,.3]]
+// The 2.76 m by 0.68 m deck in plan, as circles along the keel: arm, radius.
+const outline=[[1.16,.15],[.6,.29],[0,.34],[-.6,.29],[-1.16,.15]]
+// ½ ρ C_d A for a 900 cm² flat blade moving face-on, N/(m/s)².
+const bladeDrag=.5*1000*1.2*.09
+const resist=([linear,quadratic],v)=>v*(linear+quadratic*Math.abs(v))
+
+// Advance `body` {x,z,vx,vz,yaw,turn} by dt seconds. `water.flow[i]` {vx,vz}
+// is the current under strip i and `water.bed[i]` {load,bx,bz} the bed
+// under it (see sampleFlow). `water.plow` is the bow's wave resistance. `water.gx,gz` is the gradient of the water
+// surface under the hull. `blade` {x,z,vx,vz,wet} is the blade face in world
+// space with the horizontal part {nx,nz} of its unit face normal. Its
+// velocity includes the hull's motion, so a blade that moves slower than
+// the boat brakes it.
+export function stepHull(body,dt,water,blade){
+  const s=Math.sin(body.yaw),c=Math.cos(body.yaw)
+  let wx=0,wz=0
+  for(let i=0;i<strips.length;i++){
+    wx+=strips[i][1]*water.flow[i].vx
+    wz+=strips[i][1]*water.flow[i].vz
+  }
+  const surge=(body.vx-wx)*s+(body.vz-wz)*c
+  // A bow buried in a wave crest pushes that water aside like a blunt
+  // plate: water.plow is ½ρC_d·B·d in N/(m/s)² for the buried depth d.
+  let fu=-resist(hull.surge,surge)-water.plow*surge*Math.abs(surge),fv=0
+  let torque=-resist(hull.yaw,body.turn)
+  for(let i=0;i<strips.length;i++){
+    const [arm,share]=strips[i],{vx,vz}=water.flow[i]
+    const slip=(body.vx-vx)*c-(body.vz-vz)*s+body.turn*arm
+    const f=-share*resist(hull.sway,slip)
+    fv+=f
+    torque+=arm*f
+  }
+  // The hull slides down the water surface like a block on a slope, so it
+  // outruns the current down a drop and climbs the face of a standing wave.
+  // Where the bed is shallower than the keel, the gravel carries part of
+  // the weight instead. That part slides down the bed toward deeper water
+  // and drags with Coulomb friction, so a gravel bar stops a boat by
+  // grinding, not like a wall, and the current can still work it free.
+  let afloat=1
+  for(let i=0;i<strips.length;i++){
+    const [arm,share]=strips[i],{load,bx,bz}=water.bed[i]
+    if(!load)continue
+    const n=share*hull.weight*load
+    afloat-=share*load
+    // Velocity of this station over the gravel, softened below 5 cm/s so
+    // friction settles a resting hull instead of chattering about zero.
+    const ux=body.vx+body.turn*arm*c,uz=body.vz-body.turn*arm*s
+    const k=hull.gravel*n/Math.max(.05,Math.hypot(ux,uz))
+    const fx=n*bx-k*ux,fz=n*bz-k*uz
+    fu+=fx*s+fz*c
+    fv+=fx*c-fz*s
+    torque+=arm*(fx*c-fz*s)
+  }
+  const gx=-afloat*hull.weight*water.gx,gz=-afloat*hull.weight*water.gz
+  fu+=gx*s+gz*c
+  fv+=gx*c-gz*s
+  if(blade.wet>0){
+    // A flat plate resists only the velocity across its face. Edgewise
+    // slicing during the catch and exit adds almost no force.
+    const {vx,vz}=water.flow[1]
+    const across=(blade.vx-vx)*blade.nx+(blade.vz-vz)*blade.nz
+    const k=-bladeDrag*blade.wet*across*Math.abs(across)
+    const fx=k*blade.nx,fz=k*blade.nz
+    fu+=fx*s+fz*c
+    fv+=fx*c-fz*s
+    torque+=(blade.z-body.z)*fx-(blade.x-body.x)*fz
+  }
+  const au=fu/hull.surgeMass,av=fv/hull.swayMass
+  body.vx+=dt*(au*s+av*c)
+  body.vz+=dt*(au*c-av*s)
+  body.turn+=dt*torque/hull.inertia
+  body.yaw+=dt*body.turn
+  body.x+=dt*body.vx
+  body.z+=dt*body.vz
+}
+
+// The water under the hull as stepHull reads it, filled by sampleFlow and
+// the surface probes in kayak.js.
+export function waterState(){
+  return {flow:strips.map(()=>({})),bed:strips.map(()=>({load:0,bx:0,bz:0})),gx:0,gz:0,plow:0}
+}
+
+// Turbulent eddies about a metre across drift with the mean flow (Taylor's
+// frozen turbulence), so a boat riding the current feels them change
+// slowly and one ferrying across feels them quickly. A fully turbulent
+// cell fluctuates by 15% of its mean speed.
+const eddy=1.2,intensity=.15
+// Fill water.flow with the current under each strip at time t.
+export function sampleFlow(body,sim,t,water){
+  const s=Math.sin(body.yaw),c=Math.cos(body.yaw)
+  for(let i=0;i<strips.length;i++){
+    const arm=strips[i][0],x=body.x+arm*s,z=body.z+arm*c
+    const q=sim.sample(x,z,water.flow[i],true)
+    const gust=intensity*q.turbulence*Math.hypot(q.vx,q.vz)
+    const u=(x-q.vx*t)/eddy,v=(z-q.vz*t)/eddy
+    q.vx+=gust*noise(u+31,v+7)
+    q.vz+=gust*noise(u+113,v+59)
+    // The share of this station's weight the bed carries, and the bed's
+    // downhill direction (the depth gradient, m/m) for the grounded part.
+    // The bed is the gravel surface; boulders are handled by collide.
+    const bed=water.bed[i],h=depth(x,z)
+    bed.load=clamp((hull.draft-h)/hull.draft,0,1)
+    if(bed.load){
+      const d=.3
+      bed.bx=(depth(x+d,z)-depth(x-d,z))/(2*d)
+      bed.bz=(depth(x,z+d)-depth(x,z-d))/(2*d)
+    }
+  }
+  return water
+}
+
+// Boulders that can reach a hull's waterline, in 2 m rows along the
+// valley. A flood rise of half a metre still finds them.
+const row=2,rows=new Map()
+for(const r of rocks){
+  if(r.y+r.ry<level(r.z)+hull.ride-.5)continue
+  const reach=Math.max(r.rx,r.rz)+1.5
+  for(let j=Math.floor((r.z-reach)/row);j<=Math.floor((r.z+reach)/row);j++){
+    if(!rows.has(j))rows.set(j,[])
+    rows.get(j).push(r)
+  }
+}
+// Signed distance past the waterline, negative in open water. The
+// shallows inside it ground the hull through the bed load above. The
+// plunge pool's curtain and the far lake shore close both ends.
+function shore(x,z){
+  return Math.max(Math.abs(x-center(z))-width(z),TOE+4-z,z-250)
+}
+const hit={nx:0,nz:0,depth:0}
+// Contact between a hull circle and the waterline section of a boulder.
+function rock(r,px,pz,radius,water){
+  // The rounded chine rides over a lower top, and the current carries the
+  // hull across it.
+  if(r.y+r.ry<water+hull.ride)return false
+  const h=clamp(r.y,water-hull.draft,water)
+  const k=Math.sqrt(Math.max(0,1-((h-r.y)/r.ry)**2))
+  const a=r.rx*k+radius,b=r.rz*k+radius
+  const sn=Math.sin(r.rot),cs=Math.cos(r.rot),dx=px-r.x,dz=pz-r.z
+  const u=cs*dx-sn*dz,v=sn*dx+cs*dz
+  const q=(u/a)**2+(v/b)**2
+  if(q>=1)return false
+  // Leave along the gradient of the inflated ellipse. Scaling the point
+  // radially onto it gives the depth (sqrt(q)-q)/|gradient|.
+  const gu=u/(a*a),gv=v/(b*b),g=Math.hypot(gu,gv)
+  if(g<1e-6)return false
+  hit.nx=(cs*gu+sn*gv)/g
+  hit.nz=(cs*gv-sn*gu)/g
+  hit.depth=(Math.sqrt(q)-q)/g
+  return true
+}
+function bank(px,pz,radius){
+  const d=shore(px,pz)+radius
+  if(d<=0)return false
+  const e=.05,gx=shore(px+e,pz)-shore(px-e,pz),gz=shore(px,pz+e)-shore(px,pz-e)
+  const g=Math.hypot(gx,gz)
+  hit.nx=-gx/g;hit.nz=-gz/g
+  hit.depth=d*2*e/g
+  return true
+}
+
+// Inverse effective mass of the hull for an impulse along (dx,dz) at the
+// offset (rx,rz). Surge and sway have different added masses.
+function compliance(dx,dz,rx,rz,s,c){
+  const du=dx*s+dz*c,dv=dx*c-dz*s,arm=rz*dx-rx*dz
+  return du*du/hull.surgeMass+dv*dv/hull.swayMass+arm*arm/hull.inertia
+}
+function push(body,jx,jz,rx,rz,s,c){
+  const du=(jx*s+jz*c)/hull.surgeMass,dv=(jx*c-jz*s)/hull.swayMass
+  body.vx+=du*s+dv*c
+  body.vz+=du*c-dv*s
+  body.turn+=(rz*jx-rx*jz)/hull.inertia
+}
+// Remove the penetration, then apply a normal impulse with a little
+// restitution and Coulomb friction at the contact point. A contact off the
+// centre of mass turns the hull. Returns the normal impulse, N s.
+function resolve(body,px,pz,radius,s,c){
+  const {nx,nz,depth}=hit
+  body.x+=nx*depth;body.z+=nz*depth
+  const rx=px-body.x-nx*radius,rz=pz-body.z-nz*radius
+  const vn=(body.vx+body.turn*rz)*nx+(body.vz-body.turn*rx)*nz
+  if(vn>=0)return 0
+  // Resting contact under a steady push must not bounce.
+  const e=vn<-.4?hull.restitution:0
+  const j=-(1+e)*vn/compliance(nx,nz,rx,rz,s,c)
+  push(body,j*nx,j*nz,rx,rz,s,c)
+  const tx=-nz,tz=nx
+  const vt=(body.vx+body.turn*rz)*tx+(body.vz-body.turn*rx)*tz
+  const jt=clamp(-vt/compliance(tx,tz,rx,rz,s,c),-hull.friction*j,hull.friction*j)
+  push(body,jt*tx,jt*tz,rx,rz,s,c)
+  return j
+}
+// The hardest contact of one collide call. `impact` is the normal
+// impulse, N s; (x,z) the contact point on the hull; (nx,nz) the outward
+// normal of the rock or bank. `jolt` is the step change of the hull's
+// speed along its keel, m/s: the deceleration that throws the paddler
+// forward out of the cockpit. A broadside pin or a sideways rub barely
+// changes it.
+export function contactState(){
+  return {impact:0,x:0,z:0,nx:0,nz:0,jolt:0}
+}
+function record(contact,j,px,pz,radius,s,c){
+  const jolt=Math.abs(j*(hit.nx*s+hit.nz*c))/hull.surgeMass
+  contact.jolt=Math.max(contact.jolt,jolt)
+  if(j<=contact.impact)return
+  contact.impact=j
+  contact.x=px-hit.nx*radius;contact.z=pz-hit.nz*radius
+  contact.nx=hit.nx;contact.nz=hit.nz
+}
+// Keep the hull out of the banks and boulders. `stage(z)` is the mean
+// water level. Raises the fields of `contact` to this step's contacts.
+export function collide(body,stage,contact=contactState()){
+  const s=Math.sin(body.yaw),c=Math.cos(body.yaw)
+  for(const [arm,radius] of outline){
+    let px=body.x+arm*s,pz=body.z+arm*c
+    if(bank(px,pz,radius)){
+      record(contact,resolve(body,px,pz,radius,s,c),px,pz,radius,s,c)
+      px=body.x+arm*s;pz=body.z+arm*c
+    }
+    const near=rows.get(Math.floor(pz/row))
+    if(!near)continue
+    const water=stage(pz)
+    for(const r of near){
+      if(!rock(r,px,pz,radius,water))continue
+      record(contact,resolve(body,px,pz,radius,s,c),px,pz,radius,s,c)
+      px=body.x+arm*s;pz=body.z+arm*c
+    }
+  }
+  return contact
+}

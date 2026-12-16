@@ -7,7 +7,7 @@ function line(parent,points,radius,color=black){
   parent.add(tube)
 }
 
-export function outfit(hull,shell,torso,oval){
+export function outfit(hull,shell,torso,oval,rider){
   // Fine molded grain and woven nylon share a repeating bump map.
   const pixels=new Uint8Array(128*128)
   for(let i=0;i<pixels.length;i++)pixels[i]=(i+(i>>7))%2?190:60
@@ -31,7 +31,7 @@ export function outfit(hull,shell,torso,oval){
         return [side*.146*Math.sin(angle)*Math.cos(u),.863+.115*Math.sin(u),
           -.08-.148*Math.cos(angle)*Math.cos(u)]
       })
-      line(hull,points,.009)
+      line(rider,points,.009)
     }
     line(hull,[[side*.29,.139,-.52],[side*.23,.151,-.99],[side*.126,.162,-1.43],[side*.043,.182,-1.71]],.008,ivory)
   }

@@ -1,5 +1,4 @@
 import {renderTarget,blitTerrain,drawTerrain,terrainMargin} from './targets.js';
-import {mirrorOnly} from './deck.js';
 import {createCloudLight} from './cloud-light.js';
 import {airWaterSun,createSunDepth} from './sun.js';
 import {setSunDirection} from './solar.js';
@@ -8,7 +7,7 @@ import {returnWind} from './return-light.js';
 import * as T from '../node_modules/three/build/three.module.js';
 import {createLens} from './lens.js';
 import {cameraSamples} from './aerial.js';
-import {clamp} from './world.js';
+import {clamp,level,LIP,TOE} from './world.js';
 import {surfaceLevel} from './river-level.js';
 
 import {atmosphere} from './sky.js';
@@ -65,7 +64,6 @@ export function createStage(canvas,renderer) {
   const scene=new T.Scene();
   const camera=new T.PerspectiveCamera(54,1,.12,1400);
   const mirror=camera.clone();
-  mirror.layers.enable(mirrorOnly);
   const drawMirror=()=>renderer.render(scene,mirror);
   renderer.autoClear=false;
   renderer.shadowMap.enabled=true;
@@ -122,7 +120,7 @@ export function createStage(canvas,renderer) {
       }`
   }));
   copy.frustumCulled=false;
-  let dirty=true,shadowZ=Infinity,prevView='',lastRefresh=-100;
+  let dirty=true,prevView='',lastRefresh=-100;
   let lastFilm=0,lastDamp=0;
   let underway=false,moving=false, motionUntil=0, lastMirror=-1, lastRevision=-1, frame=0;
   let scale=1,est=16.7,sinceResize=0,pressure=0;
@@ -176,7 +174,52 @@ export function createStage(canvas,renderer) {
   function detach(){
     window.removeEventListener('resize',resize);
   }
-  function invalidate(shadows=false){dirty=true;if(shadows)shadowZ=Infinity;}
+  // The 152 m shadow box reaches about 150 m either way along the low
+  // sun's azimuth, limited by its 8-310 m depth range. Centre it on a
+  // point ahead of the eye and move it only after the eye has travelled
+  // shadowStep metres, so a descent pays for one sun pass every few
+  // seconds. Snapping the centre to whole texels in light space keeps
+  // static shadow edges in place across a move, so the cached terrain
+  // and the lens history stay valid. Only a new sun direction cuts.
+  const shadowLead=40,shadowStep=40,sunDistance=160;
+  const lightX=new T.Vector3(),lightY=new T.Vector3(),ahead=new T.Vector3();
+  let shadowX=Infinity,shadowZ=Infinity,shadowCut=true;
+  function placeShadow(){
+    camera.getWorldDirection(ahead).setY(0);
+    if(ahead.lengthSq()<1e-6)ahead.set(0,0,1);
+    ahead.normalize().multiplyScalar(shadowLead).add(camera.position);
+    const x=ahead.x,z=clamp(ahead.z,-160,265);
+    if(!shadowCut&&Math.hypot(x-shadowX,z-shadowZ)<shadowStep)return;
+    shadowX=x;shadowZ=z;
+    // Three aims the shadow camera with lookAt and a +Y up vector.
+    // Its view axes are therefore up × sun and sun × that.
+    lightX.set(0,1,0).cross(sunDir).normalize();
+    lightY.crossVectors(sunDir,lightX);
+    const texel=(sun.shadow.camera.right-sun.shadow.camera.left)/sun.shadow.mapSize.x;
+    const p=ahead.set(x,level(z)+2,z);
+    const u=Math.round(p.dot(lightX)/texel)*texel,v=Math.round(p.dot(lightY)/texel)*texel,w=p.dot(sunDir);
+    sun.target.position.copy(lightX).multiplyScalar(u).addScaledVector(lightY,v).addScaledVector(sunDir,w);
+    sun.position.copy(sunDir).multiplyScalar(sunDistance).add(sun.target.position);
+    renderer.shadowMap.needsUpdate=true;
+    if(shadowCut)dirty=true;
+    shadowCut=false;
+  }
+  // A dry eye sees its reflections where the view centre meets the
+  // water, metres downstream of the chase camera. In a rapid the stage
+  // there sits up to 10 cm per metre below the stage under the eye, so
+  // take the plane there, at most 15 m out. A wet lens keeps the
+  // interface at the eye.
+  const view=new T.Vector3();
+  function mirrorHeight(ctx){
+    const eye=camera.position,here=surfaceLevel(ctx.sim,eye.z);
+    if(ctx.submerged||ctx.waterline)return here;
+    camera.getWorldDirection(view);
+    const reach=view.y<-.01?clamp((eye.y-here)/-view.y,0,15):15;
+    // Never carry the plane across the falls.
+    const z=eye.z+view.z*reach;
+    return surfaceLevel(ctx.sim,eye.z>TOE?Math.max(TOE+1,z):Math.min(LIP-1,z));
+  }
+  function invalidate(shadows=false){dirty=true;if(shadows)shadowCut=true;}
   function draw(ctx,t) {
     const {landscape,water,forest,effects,game,params,gpuProfile}=ctx;
     camera.updateMatrixWorld();
@@ -203,7 +246,7 @@ export function createStage(canvas,renderer) {
     lastRevision=ctx.sim.revision;
     frame++;
     const {warm=0,storm=0,noon=0,haze=1}=params;
-    if(setSunDirection(sunDir,ctx))shadowZ=Infinity;
+    if(setSunDirection(sunDir,ctx))shadowCut=true;
     sun.color.setHex(warm?0xffb372:storm?0xc1cfe2:noon?0xfff0d5:0xffefcd);
     sun.intensity=storm?.84:warm?3.84:noon?3.68:4.27;
     ambient.color.setHex(warm?0xafc8f5:storm?0xb1c4d6:0xc2d6ed);
@@ -220,13 +263,7 @@ export function createStage(canvas,renderer) {
       landscape.maps.bedTurbidity.value=1/(params.clarity??1);
       refractedSun(landscape.maps.bedRay.value,sunDir);
     }
-    if(Math.abs(camera.position.z-shadowZ)>40) {
-      shadowZ=clamp(Math.round(camera.position.z/45)*45-10,-160,265);
-      sun.target.position.set(0,2,shadowZ);
-      sun.position.copy(sunDir).multiplyScalar(160).add(sun.target.position);
-      renderer.shadowMap.needsUpdate=true;
-      dirty=true;
-    }
+    placeShadow();
     // Economy refreshes its stationary terrain cache less often.
     const cloudTime=low?.14*t:t;
     sunDepth.cloud.update(cloudTime,sunDir,warm,params.view==='natural'?storm:1);
@@ -277,7 +314,7 @@ export function createStage(canvas,renderer) {
         moving?(software?6:2):scale<.93||underway?2:1;
       if(reflect && (resume || dirty || prevView!==params.view ||
           ((moved||!low||ctx.sim.surging||drying||wetLens)&&frame-lastMirror>=mirrorPeriod))) {
-        const clipY=reflectedCamera(camera,mirror,reflection.matrix,ctx.submerged,surfaceLevel(ctx.sim,camera.position.z),ctx.waterline);
+        const clipY=reflectedCamera(camera,mirror,reflection.matrix,ctx.submerged,mirrorHeight(ctx),ctx.waterline);
         // The oblique plane changes z but not xy. Reconstruct hit
         // distances from the complete projection used by the depth pass.
         reflection.fromTexture.set(.5,0,0,.5, 0,.5,0,.5, 0,0,.5,.5, 0,0,0,1)
@@ -297,7 +334,10 @@ export function createStage(canvas,renderer) {
       dirty=false;
     }
     landscape.group.visible=forest.group.visible=sky.visible=false;
-    if(!low&&game.active&&game.lake&&(!ctx.submerged||ctx.waterline)&&params.view==='natural'){
+    // The hull mirror is a boat-only pass. Calm pools on the river show
+    // it as clearly as the lake does, and the mirror plane now sits at
+    // the water ahead of the eye, under the hull.
+    if(!low&&game.active&&(!ctx.submerged||ctx.waterline)&&params.view==='natural'){
       game.group.visible=true;
       const vesselPass=gpuProfile?.begin('vesselMirror');
       renderer.setClearColor(0,0);

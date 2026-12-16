@@ -655,10 +655,12 @@ export function createEffects(ctx) {
   // Both craft share these draw buffers. The larger surface area of the
   // runabout needs a higher emission rate only while it is on the lake.
   const nMotor = low ? 56 : 96, nMotorWake = low ? 110 : 172
-  const nFans = nBank+nBasin+nMotor, nBeads = 9
+  // Collision and swimmer splashes take the last fan slots.
+  const nSplash = low ? 24 : 40
+  const nFans = nBank+nBasin+nMotor+nSplash, nBeads = 9
   // One additional fine wisp for alternating impact slots. Spills use
   // their original slot because they have no rock-skirt particle.
-  const mist = particles(group, uniforms, 'PLUME', nMist+nBank+(nBank>>1), 13, bow)
+  const mist = particles(group, uniforms, 'PLUME', nMist+nBank+(nBank>>1)+nSplash, 13, bow)
   const flecks=low?1:3
   const capacity = nFans*nBeads+nPaddle+nBank*flecks
   const drops = particles(group, uniforms, 'DROP', capacity, 14)
@@ -729,6 +731,20 @@ export function createEffects(ctx) {
         }
       }
     }
+  }
+  // Spray and foam need a source only within drawing range of the eye.
+  // Keep the sites in downstream order and draw from that window, so
+  // every rapid the eye passes gets the full particle budget.
+  const byZ = (a,b) => a.z-b.z
+  sites.sort(byZ); breaking.sort(byZ)
+  function firstAt(list,z) {
+    let lo=0, hi=list.length
+    while (lo<hi) { const m=(lo+hi)>>1; if (list[m].z<z) lo=m+1; else hi=m }
+    return lo
+  }
+  function nearby(list,reach,rng) {
+    const lo=firstAt(list,eye.z-reach), hi=firstAt(list,eye.z+reach)
+    return hi>lo ? list[lo+((rng()*(hi-lo))|0)] : null
   }
   function pool(n) {
     return Array.from({ length:n }, () => ({
@@ -855,8 +871,12 @@ export function createEffects(ctx) {
   // Reuse a bank-spray slot only where a high roller pitches forward.
   // Sample down the actual flow direction so cross-channel and reversed
   // currents shed droplets from the leading edge too.
+  // Probe the river within reach of the eye. The flow sample decides
+  // whether a roller is there, so every rapid sheds spills.
   function spill(p,dt,init) {
-    const z=30+48*spillRng(), x=center(z)+(spillRng()-.5)*1.52*width(z)
+    const z=eye.z-6+52*spillRng()
+    if (z<TOE+2 || z>150) return false
+    const x=center(z)+(spillRng()-.5)*1.52*width(z)
     if (!visible(x,level(z),z,46)) return false
     sampleSurface(x,z)
     const speed=Math.hypot(sample.vx,sample.vz)
@@ -910,7 +930,14 @@ export function createEffects(ctx) {
         p.alpha *= 1.17
       }
     } else {
-      const site = breaking[(sprayRng()*breaking.length)|0]
+      const site = nearby(breaking, low ? 46 : 63, sprayRng)
+      if (!site) {
+        // No rapid in range. Retry after a short, staggered wait.
+        p.alpha = 0
+        p.life = .2
+        p.age = sprayRng()*p.life
+        return
+      }
       const { ux, uz } = site
       const offset = .067+sprayRng()*.38, tangent = .46*(sprayRng()-.5)
       p.x = site.x+ux*offset-uz*tangent
@@ -1083,6 +1110,71 @@ export function createEffects(ctx) {
     p.life = .041+p.vy*.22
   }
 
+  // A hull striking granite or a swimmer entering the water throws a
+  // crown of torn sheets and beads from one point, with a central jet.
+  // Strength is the vertical entry speed in m/s; 6 m/s is a full crown.
+  const splashRng = rand(41117)
+  let splashCursor = 0
+  const foamSplash = {x:0,z:0,radius:0,left:0}
+  function burst(x,z,strength,count) {
+    const s = clamp(strength/6,0,1.4)
+    if (s<.05 || !Number.isFinite(x+z)) return
+    sampleSurface(x,z)
+    if (sample.depth<.03) return
+    const y = level(z)+sample.wave+surfaceAt(x,z,sample)
+    for (let k=0;k<count;k++) {
+      const i = nBank+nBasin+nMotor+splashCursor
+      splashCursor = (splashCursor+1)%nSplash
+      const p = fans[i], a = TAU*(k+splashRng())/count, jet = k===0
+      const out = (jet ? .2 : 1+2.2*splashRng())*s
+      p.x = x+(jet ? .05 : .28)*Math.cos(a)
+      p.z = z+(jet ? .05 : .28)*Math.sin(a)
+      p.y = y+.01
+      p.vx = .8*sample.vx+out*Math.cos(a)
+      p.vz = .8*sample.vz+out*Math.sin(a)
+      p.vy = Math.min(6,(jet ? 3 : 1.8+2.8*splashRng()**1.3)*s+.5)
+      p.alpha = Math.min(1,.62+.38*s)*(.8+.2*splashRng())
+      p.size = (.28+.38*splashRng())*(.7+.6*s)
+      p.seed = splashRng()
+      p.phase = ((splashRng()*64)|0)*nBeads
+      p.life = .041+p.vy*.239
+      p.age = 0
+      p.rootRate = 0
+      p.skim = .25
+      p.spill = false
+      if (surging) takeoff[i] = stage(z)
+    }
+    // The next expiring foam flecks settle on the broken water.
+    foamSplash.x = x
+    foamSplash.z = z
+    foamSplash.radius = .4+.9*s
+    foamSplash.left = Math.round((low ? 16 : 34)*Math.min(1,s))
+  }
+  // The swimmer's entry arrives as an event. Rock strikes arrive as the
+  // largest contact impulse of the frame, in N s; dividing by the
+  // ~110 kg of boat and paddler gives the change in speed.
+  const strikeMass = 110
+  let lastSplash = null, strikeWait = 0
+  function splashes(dt) {
+    const game = ctx.game
+    strikeWait = Math.max(0,strikeWait-dt)
+    if (!game?.active || !game.boat) { lastSplash = null; return }
+    const entry = game.splash
+    if (entry && entry.time!==lastSplash?.time) {
+      burst(entry.x,entry.z,entry.strength,low ? 14 : 22)
+      // The ring and the hydraulic pulse spread from the same point.
+      ctx.water?.splash?.(entry.x,entry.z,clamp(.9+.22*entry.strength,1,2.4))
+      sim.disturb?.(entry.x,entry.z,clamp(.025*entry.strength,.03,.16),1.1)
+    }
+    lastSplash = entry
+    const dv = (game.impact||0)/strikeMass
+    if (dv>.6 && !strikeWait && !game.finished) {
+      const at = game.impactAt
+      burst(at.x,at.z,2.2*dv,low ? 6 : 10)
+      strikeWait = .22
+    }
+  }
+
   const arc={drift:0,height:0,speed:0,vy:0}
   function droplets(dt, flow, init, plumeCount) {
     let n = 0, m = 0
@@ -1091,15 +1183,19 @@ export function createEffects(ctx) {
     const motor = game?.active && game.launch
     if (motor) readDrive(game,dt,fresh)
     const wind=1.87*(params.wind??1)*(1-2*uniforms.headSea.value)
-    const count = nBank+nBasin+(game?.active && game.boat ? motor ? nMotor : nHull : 0)
-    for (let i=0; i<count; i++) {
-      const p = fans[i], hull = i>=nBank+nBasin, basin = i>=nBank && !hull
+    const craft = game?.active && game.boat ? motor ? nMotor : nHull : 0
+    const first = nBank+nBasin, bursts = first+nMotor
+    for (let i=0; i<nFans; i++) {
+      const p = fans[i], splash = i>=bursts, hull = i>=first && !splash, basin = i>=nBank && i<first
+      if (hull && i-first>=craft) { i = bursts-1; continue }
       if (i<nBank && !breaking.length) continue
       p.age += dt
       if (p.age>=p.life || (hull && fresh)) {
-        if (hull) hullSpray(p,dt,i-nBank-nBasin,fresh)
+        // A burst slot rests until the next splash rearms it.
+        if (splash) { p.alpha = 0; p.life = Infinity }
+        else if (hull) hullSpray(p,dt,i-first,fresh)
         else {
-          p.spill = !basin && i%3===1 && eye.z> -16 && eye.z<124 && spill(p,dt,init)
+          p.spill = !basin && i%3===1 && spill(p,dt,init)
           if (!p.spill) launch(p,basin,flow,dt,init)
           // A gust affects new packets without shifting airborne ones.
           if (i<nBank) p.wind=wind
@@ -1112,7 +1208,8 @@ export function createEffects(ctx) {
       // The attached sheet stays rooted in the water. Detached beads
       // conserve their launch elevation even as the surface recedes.
       const launchY=surging ? p.y+takeoff[i] : p.y
-      const rock = i<nBank && !p.spill
+      // A splash tears like a sheet off granite, without a rising root.
+      const rock = i<nBank && !p.spill || splash
       const rise = rock ? p.rootRate : 0
       const moved = rise*Math.min(.25,p.age)
       const rootY=(surging && !(basin && p.y>2) ? p.y+stage(p.z) : p.y)+moved
@@ -1156,7 +1253,8 @@ export function createEffects(ctx) {
       // tau. Integrate once from launch so frame rate and camera motion
       // cannot alter a parcel's position. The rising sheet carries air
       // upward, delaying the settling of the finest droplets.
-      const rapid=i<nBank && p.z>28 && p.z<82 && p.alpha>.44
+      // Only fast, aerated water gives a fan this much alpha.
+      const rapid=i<nBank && p.alpha>.44
       if(rapid && (p.spill || !(i&1)) && p.vy>1.46 && t>.038 && t<.98){
         const strength=smooth(.44,.88,p.alpha)*smooth(1.46,2.55,p.vy+(p.spill ? .65 : 0))
         const dx=p.x-eye.x,dy=launchY-eye.y,dz=p.z-eye.z
@@ -1323,7 +1421,13 @@ export function createEffects(ctx) {
   }
 
   function source(p, basin, trailing) {
-    if (basin) {
+    p.splash = foamSplash.left>0
+    if (p.splash) {
+      foamSplash.left--
+      const a = TAU*random(), r = foamSplash.radius*Math.sqrt(random())
+      p.x = foamSplash.x+r*Math.cos(a)
+      p.z = foamSplash.z+r*Math.sin(a)
+    } else if (basin) {
       const hit = toes[(random()*toes.length)|0]
       p.x = hit.x + hit.rx*(random()*2-1)
       p.z = hit.z + .4+random()*5
@@ -1332,17 +1436,20 @@ export function createEffects(ctx) {
       const site = lee[(random()*lee.length)|0]
       p.x = site.x + site.ux*(.015+site.scale*(random()-.22)*.25)
       p.z = site.z + random()*.47
-    } else if (random() < .19) {
-      p.z = -27 + random()*44
-      p.x = center(p.z) + width(p.z)*(random()*1.82-.91)
-    } else if (sites.length && random() < .62) {
-      const site = sites[(random()*sites.length)|0]
-      const offset = random()*.55
-      p.x = site.x + site.ux*offset
-      p.z = site.z + site.uz*offset
     } else {
-      p.z = 25 + random()*63
-      p.x = center(p.z) + width(p.z)*(random()*1.76-.88)
+      // Seed the river in view, from just behind the eye to the end of
+      // the drawing range, below the falls and above the delta.
+      const reach = low ? 84 : 122
+      const site = random() < .5 ? nearby(sites, reach, random) : null
+      const lo = Math.max(TOE+.5, eye.z-.3*reach), hi = Math.min(150, eye.z+reach)
+      if (site) {
+        const offset = random()*.55
+        p.x = site.x + site.ux*offset
+        p.z = site.z + site.uz*offset
+      } else {
+        p.z = hi>lo ? lo+random()*(hi-lo) : -27+random()*44
+        p.x = center(p.z) + width(p.z)*(random()*1.8-.9)
+      }
     }
     sampleDrift(p.x, p.z)
   }
@@ -1458,7 +1565,7 @@ export function createEffects(ctx) {
         p.seed = random()
         p.life = trailing ? 1.45+random()*3.35 : 1.9 + random()*4.8
         p.age = init ? random()*p.life : 0
-        p.size = (trailing ? .071 : .038) + .149*random()**1.67
+        p.size = ((trailing ? .071 : .038) + .149*random()**1.67)*(p.splash ? 2.2 : 1)
         if (init) {
           p.x += sample.vx*p.age*(trailing ? .37 : .61)
           p.z += sample.vz*p.age*(trailing ? .39 : .61)
@@ -1489,7 +1596,7 @@ export function createEffects(ctx) {
       if(surging && sample.extra>0)
         intensity+=.32*(1-intensity)*smooth(0,65,sample.extra)*(sample.turbulence??0)
       const t = p.age / p.life
-      const alpha = ((trailing ? .19 : .068) + .34*intensity) * smooth(0,.084,t)
+      const alpha = ((trailing ? .19 : .068) + .34*intensity + (p.splash ? .5 : 0)) * smooth(0,.084,t)
         * (1 - smooth(.48,1,t))*smooth(.013,.17,sample.depth)
       p.y = level(p.z) + sample.wave + .011
       let len = trailing ? Math.min(1.27,.26 + .37*p.seed + speed*.113) : p.size*Math.min(6,2+speed)
@@ -1526,10 +1633,8 @@ export function createEffects(ctx) {
     const natural = params.view === 'natural'
     const active = !!(sim.surging || sim.flood?.active)
     uniforms.windForce.value = params.wind ?? 1
-    if(ctx.game?.launch || (camera.position.z> -36 && camera.position.z<146)){
-      const warm=params.warm||0
-      uniforms.sprayLight.value.set(1+.18*warm,1-.16*warm,1-.32*warm).multiplyScalar(1-.4*(params.storm||0))
-    }
+    const warm=params.warm||0
+    uniforms.sprayLight.value.set(1+.18*warm,1-.16*warm,1-.32*warm).multiplyScalar(1-.4*(params.storm||0))
     leaves.mesh.visible = sheets.mesh.visible = mist.mesh.visible = drops.mesh.visible = foam.mesh.visible = natural
     if (!natural || (!init && !dt && active===surging && eye.equals(camera.position) && rotation.equals(camera.quaternion))) return
     // Measure translation only across a continuous interval. A camera
@@ -1552,6 +1657,7 @@ export function createEffects(ctx) {
       // transition for non-default base flows at the start and tail.
       footShift=.62*(clamp(flow,.57,1.55)-1)*smooth(0,1,extra)
     } else if(takeoff) takeoff=null
+    splashes(dt)
     const plumeCount = plumes(dt, time, flow, init)
     const count = droplets(dt, flow, init, plumeCount)
     const used=paddle(dt,count)
