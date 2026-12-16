@@ -218,8 +218,8 @@ test('crossing an eddy line flat rolls the hull upstream and a downstream lean k
 })
 test('a brace on the low side saves a hull caught on its upstream chine',()=>{
   // Past 1.25 rad the paddler swims.
-  assert.ok(eddyLine(3.5,-1)<-1.25)
-  assert.ok(eddyLine(3.5,-1,true)>-1)
+  assert.ok(eddyLine(4.5,-1)<-1.25)
+  assert.ok(eddyLine(4.5,-1,true)>-1)
 })
 test('a bow buried in a wave crest slows the hull',()=>{
   const coast=plow=>{

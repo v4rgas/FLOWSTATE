@@ -91,7 +91,7 @@ export function stepHull(body,dt,water,blade){
   // toward the side the water pushes it to. Edged the other way, the
   // rounded bottom meets the water and the lever arm vanishes. Caught on
   // the low chine, it grows.
-  let roll=clamp(1+2*edge*Math.sign(fv),0,2)*heel.trip*Math.tanh(heel.keel*fv/heel.trip)
+  let roll=clamp(1+1.5*edge*Math.sign(fv),0,1.8)*heel.trip*Math.tanh(heel.keel*fv/heel.trip)
   // The hull slides down the water surface like a block on a slope, so it
   // outruns the current down a drop and climbs the face of a standing wave.
   // Where the bed is shallower than the keel, the gravel carries part of

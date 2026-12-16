@@ -34,8 +34,8 @@ const paddle=new T.Group()
 rider.add(paddle)
 const up=new T.Vector3(0,1,0),axis=new T.Vector3()
 // The shaft's pivot in front of the chest, in the heading frame: metres
-// to port, above the hull origin and forward of the cockpit.
-const pivot={x:0,y:.7,z:.24}
+// to port and forward of the cockpit. Its height comes with the target.
+const pivot={x:0,z:.24}
 function rod(radius){
   const part=new T.Mesh(new T.CylinderGeometry(radius,radius,1,12),new T.MeshStandardMaterial({color:dark}))
   rider.add(part)
@@ -61,7 +61,8 @@ const arms=[-1,1].map(side=>{
 const blade={tip:new T.Vector3(),center:new T.Vector3(),face:new T.Vector3(),normal:new T.Vector3(),other:new T.Vector3()}
 const root=new T.Vector3(),pivotAt=new T.Vector3(),turned=new T.Quaternion(),frame=new T.Matrix4(),across=new T.Vector3()
 // Place the blade centre at `target` {side,x,y,z} and turn its face to the
-// unit normal {nx,ny,nz}. Both use the hull's heading frame: x metres to
+// unit normal {nx,ny,nz}, with the shaft through a pivot `pivot` m over
+// the hull origin. Both use the hull's heading frame: x metres to
 // port, z forward of the cockpit and y above the water under the blade.
 // The shaft runs from there through a pivot in front of the chest, so the
 // hands follow the blade and the other blade swings high on the far side.
@@ -69,7 +70,7 @@ function animate(target,surface,lead){
   const s=Math.sin(hull.rotation.y),c=Math.cos(hull.rotation.y),{x:hx,y:hy,z:hz}=hull.position
   const world=(x,z,v)=>v.set(hx+x*c+z*s,0,hz-x*s+z*c)
   world(target.x,target.z,blade.center).y=surface(blade.center.x,blade.center.z,lead)+target.y
-  world(pivot.x,pivot.z,pivotAt).y=hy+pivot.y
+  world(pivot.x,pivot.z,pivotAt).y=hy+target.pivot
   hull.updateMatrix()
   frame.copy(hull.matrix).invert()
   blade.center.applyMatrix4(frame)

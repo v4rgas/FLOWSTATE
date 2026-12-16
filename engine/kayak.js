@@ -42,6 +42,8 @@ const swing=8,twist=14;
 // the hull and turned toward the bow by `angle`, rad, plus `range` per unit
 // of Up or Down. Turned forward it pries the stern away from the blade.
 const rudder={x:.62,y:-.22,z:-1,angle:.5,range:.6};
+// A brace lays the blade flat on the water out on the low side.
+const brace={x:.95,y:-.05,z:.1};
 // Rest across the deck, with the shaft centred on the pivot.
 const rest={x:.92,y:.3,z:.15};
 // The camera keeps clear of every boulder that stands above the water.
@@ -133,11 +135,12 @@ export function createGame(ctx,input) {
   let clock,result,splash,ejected,capsized;
   let speed,impact;
   // The blade target in the heading frame, read by paddler.animate: x to
-  // port, z forward, y above the water, m, and the unit face normal. Mode
+  // port, z forward, y above the water, m, the unit face normal and the
+  // height of the shaft's pivot over the hull, m. Mode
   // is rest, approach, drive, rudder or brace. `next` is the stroke the
   // input asked for, `last` the side of the latest stroke.
-  const plan={side:-1,x:0,y:0,z:0,nx:0,ny:0,nz:1};
-  let mode,kind,progress,next,last;
+  const plan={side:-1,x:0,y:0,z:0,nx:0,ny:0,nz:1,pivot:.7};
+  let mode,kind,progress,next,last,low;
   let heave,heading,camHeight,bank;
   // Bring the buoyancy springs in a little less than their low-frequency lag
   // ahead. Frequencies are in rad/s, decay rates in 1/s.
@@ -190,7 +193,7 @@ export function createGame(ctx,input) {
     water.gx=water.gz=0;
     impact=0;
     Object.assign(body,{roll:0,rollRate:0,lean:0});capsized=false;
-    Object.assign(plan,{side:-1,x:-rest.x,y:rest.y,z:rest.z,nx:0,ny:0,nz:1});
+    Object.assign(plan,{side:-1,x:-rest.x,y:rest.y,z:rest.z,nx:0,ny:0,nz:1,pivot:.7});
     mode='rest';next=null;last=1;
     heave=bank=azimuth=elevation=viewAzimuth=viewElevation=hold=0;
     releaseAge=null;
@@ -315,20 +318,31 @@ export function createGame(ctx,input) {
   // the blade at once.
   function steer(dt){
     const c=input.controls();
-    // The hips take about a quarter second to edge the hull fully.
-    body.lean+=clamp(c.lean-body.lean,-dt/.25,dt/.25);
+    // The hips take about a quarter second to edge the hull fully. A
+    // brace snaps them back under the body.
+    body.lean+=clamp((c.brace?0:c.lean)-body.lean,-dt/.25,dt/.25);
+    // The hands drop to the deck for a low brace, so the shaft lies
+    // almost flat and the face can too.
+    plan.pivot=damp(plan.pivot,c.brace?.3:.7,12,dt);
     const {left,right}=c.stroke,turn=left!==right?(left?1:-1):0;
     const alternate=-(mode==='drive'||mode==='approach'?plan.side:last);
     const want=c.back?{kind:turn?'reverse':'back',side:turn||alternate}:
       turn?{kind:'sweep',side:turn}:c.cruise||left?{kind:'forward',side:alternate}:null;
     if(want)next=want;
+    if(c.brace){
+      // Brace on the side the hull leans to, or the one the hips edge to.
+      if(mode!=='brace')low=Math.abs(body.roll)>.03?-Math.sign(body.roll):-Math.sign(c.lean)||plan.side;
+      mode='brace';next=null;
+      aim(dt,low,low*brace.x,brace.y,brace.z,0,1,0);
+      return;
+    }
     if(c.rudder.left!==c.rudder.right){
       mode='rudder';next=null;
       const side=c.rudder.left?1:-1,a=rudder.angle+rudder.range*clamp(c.angle,-1,1);
       aim(dt,side,side*rudder.x,rudder.y,rudder.z,side*Math.cos(a),0,Math.sin(a));
       return;
     }
-    if(mode==='rudder')mode='rest';
+    if(mode==='rudder'||mode==='brace')mode='rest';
     if(mode==='drive'){
       progress+=dt/strokes[kind].time;
       if(progress<1){
