@@ -1,0 +1,5 @@
+earth.webp
+GOES-19 ABI GeoColor, full disk, 16 December 2026, 17:00 UTC
+NOAA/NESDIS/STAR and CIRA. Original JPEG encoded as WebP at 5424 × 5424.
+https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/20263501700_GOES19-ABI-FD-GEOCOLOR-5424x5424.jpg
+https://www.star.nesdis.noaa.gov/GOES/fulldisk.php?sat=G19

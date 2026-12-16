@@ -4,7 +4,8 @@ import {Scene,PerspectiveCamera} from 'three'
 import {createGame,ejectJolt} from './engine/kayak.js'
 import {createHydro,riverFlow} from './engine/hydro.js'
 import {stepHull,collide,waterState,contactState,strength} from './engine/paddling.js'
-import {river,rocks,level,center,width,clamp} from './engine/world.js'
+import {setMedium} from './engine/waterline.js'
+import {river,rocks,level,center,width,clamp,ground} from './engine/world.js'
 import {controls,autopilot,idle,cruise,back,left,right} from './autopilot.js'
 
 // Run the river from its start at the game's flow. `input(game)` returns
@@ -278,10 +279,8 @@ test('only a hard head-on hit jolts the hull enough to throw the paddler',()=>{
   // A 4 m/s glancing blow at 60 degrees from head-on.
   assert.ok(jolt(4,1.05)<ejectJolt)
 })
-// Paddle flat out and never steer: the current sets the line. On seed 1
-// the hull drifts past the first rapid's boulders and hits one head-on
-// about 300 m down, some 70 s in. Stop `after` seconds past the spill.
-const ram=()=>controls(cruise)
+// A short left pull before cruising puts seed 1 on a collision course.
+const ram=game=>controls(game.clock<.08?left:cruise)
 const spill=(input,after,each=()=>{})=>{
   let at=null
   const {game}=play(input,{seconds:90,each(game,t){
@@ -291,17 +290,42 @@ const spill=(input,after,each=()=>{})=>{
   }})
   return {game,at}
 }
-test('paddling flat out without steering ends in a swim',()=>{
+test('cruising after a short left pull ends in a swim',()=>{
   const {game,at}=spill(ram,3)
   assert.ok(at!==null)
   assert.ok(['swim','capsize'].includes(game.result?.outcome))
   const {splash}=game
   assert.ok(splash&&splash.strength>1&&splash.time>0)
 })
+test('the spill camera goes under in open water and resets on restart',()=>{
+  const {game,camera}=play(ram,{seconds:90,each:game=>!game.result})
+  assert.ok(game.ejected)
+  const rider=game.group.children.find(child=>child!==game.boat)
+  assert.equal(rider.visible,false)
+  const {x,y,z}=camera.position
+  assert.ok(y<level(z)-.3)
+  assert.ok(y>ground(x,z)+.15)
+  for(const rock of river.rocksNear(z-5,z+5)){
+    assert.ok(Math.hypot(x-rock.x,z-rock.z)>Math.max(rock.rx,rock.rz))
+  }
+  const ctx={game,camera,params:{view:'natural'},invalidate(){}}
+  setMedium(ctx)
+  assert.ok(ctx.waterline&&ctx.submerged&&ctx.belowSurface)
+  assert.ok(camera.fov<64)
+  game.start()
+  setMedium(ctx)
+  assert.equal(rider.parent,game.boat)
+  assert.equal(rider.visible,true)
+  assert.equal(camera.fov,64)
+  assert.equal(camera.near,.12)
+  assert.ok(camera.position.y>level(camera.position.z))
+  assert.ok(!ctx.waterline&&!ctx.submerged&&!ctx.belowSurface)
+})
+
 test('after a spill the blades do nothing and a restart seats the paddler again',()=>{
   const path=stroke=>{
     const z=[]
-    spill(game=>game.ejected?controls(stroke):ram(),2,game=>{if(game.ejected)z.push(game.boat.position.z)})
+    spill(game=>game.ejected?controls(stroke):ram(game),2,game=>{if(game.ejected)z.push(game.boat.position.z)})
     return z
   }
   const pulled=path(cruise)
@@ -322,4 +346,24 @@ test('a pilot who paddles the planned line clears the first 170 m in under 40 s'
   }})
   assert.equal(outcome,'clear')
   assert.ok(arrived<40)
+})
+
+test('releasing the paddle lifts the blade and a held stroke resumes after a brace',()=>{
+  let released=false,wet=false,resumed=false
+  play(game=>{
+    if(!released&&game.blade.wet>.8)released=game.clock
+    if(!released)return controls(cruise)
+    const t=game.clock-released
+    if(t<.2)return controls(idle)
+    if(t<.5)return controls({...cruise,brace:true})
+    return controls(cruise)
+  },{seconds:1.7,each(game){
+    if(!released)return
+    const t=game.clock-released
+    if(t>.12&&t<.2)wet||=game.blade.wet>.1
+    if(t>1)resumed||=game.blade.wet>.5
+  }})
+  assert.ok(released)
+  assert.equal(wet,false)
+  assert.ok(resumed)
 })

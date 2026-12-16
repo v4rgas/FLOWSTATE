@@ -39,7 +39,9 @@ export function setMedium(ctx,lead=0){
   const eye=camera.position, h=eye.y-level(eye.z);
   // The pointer and audio need the geometric side even when a survey
   // palette disables the optical interface and its post-processing.
-  const chute=!!ctx.nav?.chute&&!ctx.game?.active&&!ctx.study?.active&&chuteMargin(eye.x,eye.z)>0;
+  // A spill uses the same two-sided surface and near plane as a manual dive.
+  const spill=ctx.game?.active&&ctx.game.ejected;
+  const chute=spill||!!ctx.nav?.chute&&!ctx.game?.active&&!ctx.study?.active&&chuteMargin(eye.x,eye.z)>0;
   ctx.chute=chute;
   ctx.belowSurface=chute&&h<0;
   const optics=chute&&params.view==='natural';

@@ -1,6 +1,7 @@
 import * as T from '../node_modules/three/build/three.module.js';
 import { center, level, width, clamp, smooth, river, ground } from './world.js';
 
+import { chuteMargin } from './waterline.js';
 import { buildBoat } from './paddler.js';
 import { stepHull, sampleFlow, collide, waterState, contactState } from './paddling.js';
 // Start in the calm pool at the head of the course.
@@ -214,6 +215,7 @@ export function createGame(ctx,input) {
   function start(){
     Object.assign(api,{active:true,finished:false,elapsed:0});
     boat.add(rider);
+    rider.visible=true; kayak.animateLegs(0,false);api.fitChase();
     rider.position.set(0,0,0);rider.quaternion.identity();rider.scale.set(1,1,1);
     ejected=false;splash=result=null;clock=0;
     sim.advance?.(origin);
@@ -268,6 +270,29 @@ export function createGame(ctx,input) {
     speed=body.vx*Math.sin(body.yaw)+body.vz*Math.cos(body.yaw);
   }
 
+  // A ballistic swimmer can land inside a bank or a boulder. Pick a short
+  // clear drift near the predicted splash once, so the eye never jumps
+  // sideways between alternative routes as the swimmer moves.
+  const entry=new T.Vector3(),eyePoint=new T.Vector3();
+  function planDive(x,z){
+    const rocks=river.rocksNear(z-6,z+7);
+    const line=river.line(z),steps=Math.max(1,Math.ceil(Math.abs(line-x)/.3));
+    let best=-Infinity;
+    for(let i=0;i<=steps;i++){
+      const px=x+(line-x)*i/steps;
+      let clearance=Infinity;
+      for(const q of [z,z+.45,z+.9]){
+        clearance=Math.min(clearance,level(q)-ground(px,q),chuteMargin(px,q));
+        for(const r of rocks){
+          const gap=Math.hypot(px-r.x,q-r.z)-Math.max(r.rx,r.rz);
+          clearance=Math.min(clearance,gap+.4);
+        }
+      }
+      if(clearance>best){best=clearance;entry.set(px,0,z);}
+      if(best>=.95)break;
+    }
+  }
+
   // The paddler keeps the hull's velocity from before the hit and leaves
   // the cockpit with a push of the legs, tumbling forward. Out of a
   // capsize he falls out without the push.
@@ -275,6 +300,9 @@ export function createGame(ctx,input) {
     ejected=true;api.finished=true;
     stroke.wet=kayak.blade.wet=0;
     group.attach(rider);
+    kayak.animateLegs(0,true);
+    const flight=push?.56:.25;
+    planDive(rider.position.x+vx*flight,rider.position.z+vz*flight);
     lateral.set(Math.cos(body.yaw),0,-Math.sin(body.yaw));
     Object.assign(swim,{x:rider.position.x,y:rider.position.y,z:rider.position.z,
       vx,vy:push,vz,afloat:false,since:0});
@@ -283,6 +311,7 @@ export function createGame(ctx,input) {
   // surface, on his back with the feet downstream, carried by the current.
   function swimmer(dt){
     swim.since+=dt;
+    kayak.animateLegs(swim.since,true,swim.afloat);
     if(!swim.afloat){
       swim.vy-=9.81*dt;
       swim.x+=swim.vx*dt;swim.y+=swim.vy*dt;swim.z+=swim.vz*dt;
@@ -412,6 +441,10 @@ export function createGame(ctx,input) {
     }
     if(mode==='rudder'||mode==='brace'){mode='rest';since=now;}
     const want=request(c,now);
+    // Releasing a modifier can leave a different stroke held (e.g. A+W
+    // back to W). Resume that stroke even without a new keydown.
+    if(!pressed&&want&&(!current||mode!=='drive'||!keyHeld[current.key](c))&&
+       (!next||!keyHeld[next.key](c)))next={...want,time:strokes[want.kind].time};
     if(pressed&&want){
       // A press sets the cadence from the gap since the one before.
       const time=strokes[want.kind].time;
@@ -523,12 +556,40 @@ export function createGame(ctx,input) {
     // high rocks cross the line of sight, then settle back more slowly.
     const look=.25*flow,ax=cx+fx*look,az=cz+fz*look;
     const next=cameraFloor(ax,az,x+fx*look,z+fz*look,aimY,stage(az));
-    const target=Math.max(base,next,sight);
+    // Once the rider is airborne, stop climbing to see over the impact
+    // rock. The dive already steers away from it. Keep the local floor.
+    const target=ejected?camHeight:Math.max(base,next,sight);
     camHeight=dt?Math.max(floor,damp(camHeight,target,target>base?8.2:5.4,dt)):Math.max(floor,target);
     camera.position.set(cx,camHeight,cz);
     camera.lookAt(x+1.6*fx,datum+.5+.2*heave,z+1.6*fz);
     bank=damp(bank,ejected?0:-body.turn*.015,4,dt);
     camera.rotateZ(bank);
+    if(ejected){
+      const t=swim.since,into=smooth(.28,1.04,t),depth=smooth(1,1.98,t);
+      rider.visible=into<.84;
+      const ex=entry.x,ez=entry.z+.9*smooth(.55,watchSwim,t);
+      const top=surface(ex,ez,dt);
+      const eye=Math.max(ground(ex,ez)+.22,Math.min(top,level(ez))-.68);
+      const height=(top+.35)*(1-depth)+eye*depth;
+      camera.position.lerp(eyePoint.set(ex,height,ez),into);
+      const p=camera.position;
+      p.y=Math.max(p.y,ground(p.x,p.z)+.2);
+      if(into<1){
+        for(const r of obstacles){
+          const dx=p.x-r.x,dz=p.z-r.z;
+          const d=Math.hypot((dx*r.c-dz*r.s)/r.width,(dz*r.c+dx*r.s)/r.length);
+          if(d<1)p.y=Math.max(p.y,r.y+r.ry*Math.sqrt(1-d*d)+.18);
+        }
+      }
+      // Blend the look target as well as the eye. Look up through the
+      // surface once submerged, with a small roll as the current takes over.
+      camera.lookAt(x+(ex-x)*into+fx*(1.6+.4*into),
+        (datum+.5+.2*heave)*(1-into)+(height-.22+.98*depth)*into,
+        z+(ez-z)*into+fz*(1.6+.4*into));
+      camera.rotateZ(bank*(1-into)+into*(.2+.12*Math.sin(t*2.3)));
+      const fov=(camera.aspect<1?76:64)-depth*16;
+      if(camera.fov!==fov){camera.fov=fov;camera.updateProjectionMatrix();}
+    }
   }
   function update(dt) {
     if(!api.active)return;

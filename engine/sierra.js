@@ -138,15 +138,15 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
     camera.position.set(river.line(z-5),river.level(z-5)+2.35,z-5)
     camera.lookAt(river.line(z+2),y+.45,z+2)
   }
-  function frame(seconds){
+  function frame(seconds,playing=true){
     check()
-    if(loading||(!survey&&game.result))return
+    if(loading)return
     const dt=Math.min(.08,Math.max(0,seconds))
     if(dt>0)ctx.measure(dt*1000)
     time+=dt
     sim.update(dt,params)
     if(survey)inspect(dt)
-    else game.update(dt)
+    else if(playing&&!game.result)game.update(dt)
     stream.update(game.boat.position.z)
     ctx.landscape.update(dt,time)
     ctx.forest.update(dt,time)
@@ -191,7 +191,7 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
     await waitForGraphics();
     check();
     start();
-    frame(.016);
+    frame(.016,false);
     await report(.91,'Finishing the reflections');
     if(await finishWarmFrame(renderer.getContext(),signal))break;
     await waitForGraphics();

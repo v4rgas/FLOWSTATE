@@ -6,3 +6,8 @@ engine/*.js
 terrain/*.webp
 node_modules/three/build/three.module.js
 node_modules/three/build/three.core.js
+BigShoulders.ttf
+OFL.txt
+loading.css
+earth.webp
+loading.txt

@@ -1,22 +1,46 @@
-// Run the game physics down each seed's planned line and print one JSON
-// line per seed: node pilot.mjs [first=1] [last=first] [length=1500]
-// Each seed needs its own process, since world.js builds the active course
-// from location.search at import time. About 30 s per 1.5 km seed.
+// Measure how far the pilot survives on each seed's planned line.
+// node pilot.mjs [first=1] [last=first] [distanceLimit]
+// Each seed needs its own process because world.js reads the seed on import.
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 
-const [first=1,last=first,length=1500]=process.argv.slice(2).map(Number)
 if(process.env.PILOT_SEED===undefined){
-  let finished=0
+  const [first=1,last=first,limit=Infinity]=process.argv.slice(2).map(Number)
+  const distances=[]
+  let failures=0,limited=0
   for(let seed=first;seed<=last;seed++){
-    const run=spawnSync(process.execPath,[fileURLToPath(import.meta.url),String(length)],
+    const run=spawnSync(process.execPath,[fileURLToPath(import.meta.url),String(limit)],
       {env:{...process.env,PILOT_SEED:String(seed)},encoding:'utf8'})
-    process.stdout.write(run.stdout||run.stderr)
-    if(run.stdout.includes('"finish"'))finished++
+    if(run.stderr)process.stderr.write(run.stderr)
+    if(run.error||run.status!==0){
+      const failure=run.error?.message??(run.signal?`signal ${run.signal}`:`exit status ${run.status}`)
+      console.error(`Seed ${seed} failed: ${failure}`)
+      failures++
+      continue
+    }
+    let report
+    try{
+      report=JSON.parse(run.stdout)
+      if(report.seed!==seed||!Number.isFinite(report.z))throw new Error('unexpected seed or distance')
+    }catch(error){
+      console.error(`Seed ${seed} returned an invalid report: ${error.message}`)
+      failures++
+      continue
+    }
+    process.stdout.write(run.stdout)
+    distances.push(report.z)
+    if(report.outcome==='limit')limited++
   }
-  console.log(`${finished}/${last-first+1} seeds finished`)
+  if(distances.length){
+    distances.sort((a,b)=>a-b)
+    const mid=(distances.length-1)/2
+    const median=(distances[Math.floor(mid)]+distances[Math.ceil(mid)])/2
+    console.log(`Survival distance across ${distances.length} seeds: median ${median.toFixed(1)} m, range ${distances[0]}–${distances.at(-1)} m${limited?` (${limited} reached the distance limit)`:''}`)
+  }
+  if(failures)process.exitCode=1
 }else{
-  globalThis.location={search:`?seed=${process.env.PILOT_SEED}&length=${process.argv[2]}`}
+  const seed=Number(process.env.PILOT_SEED),limit=Number(process.argv[2]??Infinity)
+  globalThis.location={search:`?seed=${seed}`}
   const {Scene,PerspectiveCamera}=await import('three')
   const {createGame}=await import('./engine/kayak.js')
   const {createHydro,riverFlow}=await import('./engine/hydro.js')
@@ -29,17 +53,19 @@ if(process.env.PILOT_SEED===undefined){
   let game
   game=createGame({scene:new Scene(),camera:new PerspectiveCamera(64,16/9),sim},{controls:()=>pilot(game,sim)})
   game.fitChase();game.start()
-  // Give up after 20 s without 2 m of progress, e.g. pinned in an eddy.
-  // Report where the paddler left the boat, not where the swim ended.
-  let t=0,best=0,since=0,spill=null
-  for(;!game.result&&t-since<20;t+=1/60){
+  // Stop at a spill, a distance limit, or after 20 s without 2 m of progress.
+  let t=0,best=0,since=0
+  while(!game.ejected&&game.boat.position.z<limit&&t-since<20){
     sim.update(1/60,flow);game.update(1/60)
-    const {x,z}=game.boat.position
+    t+=1/60
+    const {z}=game.boat.position
     if(z>best+2){best=z;since=t}
-    if(game.ejected&&!spill)spill={x,z}
   }
-  const {x,z}=spill??game.boat.position
-  console.log(JSON.stringify({seed:+process.env.PILOT_SEED,outcome:game.result?.outcome??'stuck',
-    time:+(game.result?.time??t).toFixed(1),z:+z.toFixed(1),offLine:+(x-line(z)).toFixed(2),
+  const {x,z}=game.boat.position
+  while(game.ejected&&!game.result){
+    sim.update(1/60,flow);game.update(1/60)
+  }
+  console.log(JSON.stringify({seed,outcome:game.result?.outcome??(z>=limit?'limit':'stuck'),
+    time:+t.toFixed(1),z:+z.toFixed(1),offLine:+(x-line(z)).toFixed(2),
     section:river.section(z).type}))
 }

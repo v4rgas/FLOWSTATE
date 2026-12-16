@@ -1,9 +1,17 @@
 import {createSierra} from './engine/sierra.js'
+import {applyTouch,stick} from './engine/touch.js'
 
 const canvas=document.querySelector('canvas')
 const status=document.querySelector('output')
 const keys=new Set(),taps=new Set()
-let restart
+let restart,started=false
+const mobile=matchMedia('(any-pointer:coarse)')
+function launch(){
+  started=true
+  document.body.classList.add('started')
+}
+addEventListener('pointerdown',launch,{once:true})
+const paddle=stick(document.getElementById('paddle'),window),edge=stick(document.getElementById('edge'),window)
 // A tap shorter than one frame still counts once.
 const held=code=>keys.has(code)||taps.has(code)
 const axis=(minus,plus)=>held(plus)-held(minus)
@@ -30,6 +38,7 @@ const input={
       angle:axis('ArrowDown','ArrowUp'),lean:axis('ArrowLeft','ArrowRight'),
       brace:held('Space')
     }
+    applyTouch(c,paddle,edge)
     taps.clear()
     const g=pad()
     if(g){
@@ -46,11 +55,12 @@ const input={
 }
 const playing=new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'])
 addEventListener('keydown',e=>{
+  if(!started)launch()
+  else if(e.code==='KeyR'&&!e.repeat)restart?.()
   keys.add(e.code);taps.add(e.code)
   if(playing.has(e.code))e.preventDefault()
 })
-// R puts the boat back at the head of the run.
-addEventListener('keydown',e=>{if(e.code==='KeyR'&&!e.repeat)restart?.()})
+
 addEventListener('keyup',e=>keys.delete(e.code))
 addEventListener('blur',()=>keys.clear())
 
@@ -62,10 +72,13 @@ function fail(error){
 
 async function start(){
   const stage=await createSierra(canvas,input,{
-    progress(_,label){status.textContent=label}
+    progress(n){status.textContent=Math.round(100*n)+'%'}
   })
   const {game}=stage
+  document.body.classList.add('ready')
   restart=stage.restart
+  canvas.addEventListener('pointerdown',()=>{if(game.result)restart()})
+  status.textContent=mobile.matches?'Toca para empezar':'Pulsa cualquier tecla'
   // Debug only: ?debug exposes the game for scripted checks.
   if(new URLSearchParams(location.search).has('debug'))globalThis.debugGame=game
   addEventListener('resize',stage.resize)
@@ -80,15 +93,16 @@ async function start(){
   const time=t=>`${Math.floor(t/60)}:${(t%60).toFixed(1).padStart(4,'0')}`
   function report(){
     const {result,clock}=game
-    const text=!result?`${time(clock)}   ${Math.max(0,Math.floor(game.boat.position.z))} m`:
-      result.outcome==='capsize'?'Volcaste. R para reintentar.':'Te caíste. R para reintentar.'
+    document.body.classList.toggle('spill',game.ejected)
+    const text=result?(mobile.matches?'Toca para reintentar':'R para reintentar'):game.ejected?'':`${time(clock)}   ${Math.max(0,Math.floor(game.boat.position.z))} m`
     if(status.textContent!==text)status.textContent=text
   }
   let last=performance.now()
   function draw(now){
     try{
-      stage.frame((now-last)/1000)
-      report()
+      if(!started&&Array.from(navigator.getGamepads?.()??[]).some(p=>p?.buttons.some(b=>b.pressed)))launch()
+      stage.frame((now-last)/1000,started)
+      if(started)report()
       last=now
       requestAnimationFrame(draw)
     }catch(error){fail(error)}

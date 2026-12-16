@@ -1,0 +1,58 @@
+#earth {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(ellipse at 54% 60%, #102e43, #030912 57%, #010307);
+}
+body:not(.ready) output { z-index: 3 }
+body:not(.ready) #intro { opacity: 0 }
+
+#earth::before {
+  content: "";
+  position: absolute;
+  width: 60vmin;
+  aspect-ratio: 1;
+  left: 50%;
+  top: 46%;
+  border-radius: 50%;
+  background: #092138 url(earth.webp) center / 102%;
+  box-shadow: 0 0 .6vmin #9ce5ff8c, 0 0 4vmin #367ebe70, 0 0 15vmin #2069ae38;
+  translate: -50% -50%;
+  animation: approach 14s ease-out both;
+}
+@keyframes approach {
+  from { scale: 1 }
+  to { scale: 1.36 }
+}
+/* Interpolate the screen offset and scale together so the Andes follow
+   one straight approach. A single easing curve spans the entire dive. */
+.ready #earth::before {
+  transition: transform 1.18s cubic-bezier(.55,0,.96,.14);
+  transform: translate(-40.5%,-252%) scale(9);
+}
+.ready #earth::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 28% 58%, white, transparent 39%),
+    radial-gradient(ellipse at 72% 38%, #fff, transparent 47%),
+    radial-gradient(ellipse, #cfe5ed, #f5ffff);
+  animation: clouds .28s .88s ease-in both;
+}
+@keyframes clouds {
+  from { opacity: 0; transform: scale(.95) }
+  to { opacity: 1; transform: scale(2) }
+}
+.ready #earth {
+  animation: clear-sky .44s 1.11s ease-out forwards;
+}
+@keyframes clear-sky {
+  to { opacity: 0; visibility: hidden }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ready #earth::before, #earth::before, .ready #earth::after { animation: none; transition: none }
+  .ready #earth { display: none }
+}
