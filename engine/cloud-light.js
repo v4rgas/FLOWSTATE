@@ -6,7 +6,7 @@ const height=525,originX=.9635,originZ=.137;
 const scale=.148/height;
 export const cloudBase=/* glsl */`
   vec2 base=horizontal*.148+wind+vec2(${originX},${originZ})+
-    (cameraPosition.xz-cameraPosition.y*horizontal)*${scale};
+    (cameraPosition.xz+riverOrigin.xz-(cameraPosition.y+riverOrigin.y)*horizontal)*${scale};
 `;
 
 // A 12 by 24 field on the horizontal plane. Project every vertex along

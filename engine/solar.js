@@ -27,7 +27,7 @@ export function setSunDirection(out,{params,game,nav,study}){
     return true;
   }
   const downstream=game.active||nav.index===3||study?.active;
-  // One light for the whole run. Reaching the finish must not cut the sun.
+  // One light for the whole run.
   const run=downstream;
   const cove=!game.active&&nav.index===5;
   const pool=!game.active&&nav.index===0;

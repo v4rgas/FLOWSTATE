@@ -30,7 +30,7 @@ export function reachIndices(rows,columns){
 
 // Vertex rows run across x. Indices cover complete strips downstream,
 // keeping one interval per reach even when the river bends out of view.
-function strips(geometry,columns,packetOrbit){
+export function strips(geometry,columns,packetOrbit){
   const stride=columns+1,rows=geometry.index.count/(6*columns);
   const position=geometry.attributes.position,point=new Vector3(),blocks=[];
   for(let start=0;start<rows;start+=reachStripRows){
@@ -42,17 +42,19 @@ function strips(geometry,columns,packetOrbit){
     box.max.x+=packetOrbit;box.max.z+=packetOrbit;
     blocks.push({box,start:start*6*columns,end:end*6*columns});
   }
-  return {geometry,blocks};
+  return blocks;
 }
 
-export function createReachCuller(camera,canvas,packetOrbit=0){
+export function createReachCuller(camera,canvas){
   const reaches=[],volume=new Frustum(),test=new Box3();
   const current=new Matrix4(),prior=new Matrix4();
   let lastMotion,lastWind;
-  function add(mesh,columns,coarse=mesh.geometry,coarseColumns=columns){
-    const normal=strips(mesh.geometry,columns,packetOrbit);
-    const moving=coarse===mesh.geometry?normal:strips(coarse,coarseColumns,packetOrbit);
-    reaches.push({mesh,normal,moving});
+  function add(mesh,coarse=mesh.geometry){
+    const normal=mesh.geometry;
+    const reach={mesh,normal,moving:coarse};
+    reaches.push(reach);
+    lastWind=undefined;
+    return ()=>reaches.splice(reaches.indexOf(reach),1);
   }
   function update(motion,wind){
     // The stage calls this after updating the camera, before applying
@@ -74,11 +76,13 @@ export function createReachCuller(camera,canvas,packetOrbit=0){
     // per wind unit.
     const lift=2.5+1.5*wind;
     for(const reach of reaches){
-      const {mesh}=reach,{geometry,blocks}=motion?reach.moving:reach.normal;
+      const {mesh}=reach,geometry=motion?reach.moving:reach.normal;
+      const blocks=geometry.userData.blocks;
       let first=geometry.index.count,last=0;
       for(const {box,start,end} of blocks){
         test.min.set(box.min.x,box.min.y-lift,box.min.z);
         test.max.set(box.max.x,box.max.y+lift,box.max.z);
+        test.translate(mesh.position);
         if(!volume.intersectsBox(test))continue;
         if(!last)first=start;
         last=end;

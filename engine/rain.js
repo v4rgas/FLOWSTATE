@@ -102,15 +102,7 @@ export function createRain(ctx,fields){
   // atmosphere. Displacements include the coarse wave and gravity band.
   // Rows follow the flow texture's span, so one coordinate addresses both.
   const reach=ctx.sim.grid.span;
-  const n=2048,section=new Uint16Array(n*4);
-  for(let i=0;i<n;i++){
-    const z=reach.value.x+reach.value.y*(i+.5)/n;
-    const values=[center(z),width(z),level(z),0];
-    for(let j=0;j<4;j++)section[4*i+j]=T.DataUtils.toHalfFloat(values[j]);
-  }
-  const channel=new T.DataTexture(section,1,n,T.RGBAFormat,T.HalfFloatType);
-  channel.magFilter=channel.minFilter=T.LinearFilter;
-  channel.needsUpdate=true;
+  const channel=fields.sections.value;
   const uniforms={
     cadence:{value:1/60},rainArea:area,tick:{value:0},strength:{value:0},strip:{value:channel},channel:fields.channel,flowTime:fields.flowTime,
     span:reach,wave:fields.windHeight,wind:fields.windForce,pxWidth:{value:1},
@@ -204,7 +196,7 @@ export function createRain(ctx,fields){
         float drop=max(0.,speed*remaining);
         float gust=.057*sin(.43*tick+.12*xz.y),ease=1./(1.+drop*.125);
         vec2 air=xz-drop*vec2(.17+gust*ease,.056);
-        vec2 delta=air-cameraPosition.xz;
+        vec2 delta=air+modelMatrix[3].xz-cameraPosition.xz;
         gl_Position=vec4(2.,2.,2.,1.);
         if(!hit&&dot(delta,delta)>${(limit*limit).toFixed(2)})return;
         float sy=(xz.y-span.x)/span.y;
@@ -241,6 +233,7 @@ export function createRain(ctx,fields){
           p.xz+=t*(advection(current.xy)+trajectory.xz);
           alpha*=3.35*(1.-smoothstep(.018,.125,t));
         }
+        p+=modelMatrix[3].xyz;
         float distance=length(p-cameraPosition);
         alpha*=smoothstep(.6,2.2,distance)*(1.-smoothstep(6.76,${limit},distance));
         vec4 q=viewMatrix*vec4(p,1.);

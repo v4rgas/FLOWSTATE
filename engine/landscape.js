@@ -5,7 +5,9 @@ import {softenSun} from './sun.js';
 import {installSpanCulling,orderTerrainGrid} from './cull.js';
 import {prepareBedTile} from './bed-grid.js';
 import * as THREE from '../node_modules/three/build/three.module.js';
-import { ZMIN, ZMAX, center, width, ground, level, rapids, rocks, rand, smooth, noise, clamp } from './world.js';
+import { hash, river, center, width, ground, level, rapids, rand, smooth, noise, clamp } from './world.js';
+
+import {chunk,edgeHeight} from './window.js';
 
 const { sin, cos, abs, max, min, pow, PI } = Math;
 const TAU = PI * 2;
@@ -70,6 +72,7 @@ function loadMaps(low,manager) {
 // descends tens of metres.
 export const valleyFloor={value:0};
 const common = /*glsl*/`
+  uniform vec3 riverOrigin;
   uniform float valleyFloor;
   varying vec3 vLandPos;
   varying vec3 vSurface;
@@ -218,7 +221,7 @@ const groundShader = /*glsl*/`
   }
   #ifndef LIGHT_TERRAIN
     if(sheen>0.) {
-      vec3 incident = normalize(vLandPos-cameraPosition);
+      vec3 incident = normalize(vLandPos-riverOrigin-cameraPosition);
       vec3 poolNormal = normalize(up+.41*micro);
       float f = 1.-saturate(-dot(incident,poolNormal));
       float skylight = smoothstep(.03,.46,reflect(incident,poolNormal).y);
@@ -311,7 +314,7 @@ const rockShader = /*glsl*/`
     gloss = max(gloss,sheet*(.48+.52*crevice));
   }
   // A thin water film catches the sky, with a brighter rim at grazing angles.
-  vec3 eye = normalize(cameraPosition-vLandPos);
+  vec3 eye = normalize(cameraPosition+riverOrigin-vLandPos);
   vec3 worn = normalize(up+.39*micro);
   float fresnel = .022+.48*pow(1.-clamp(dot(eye,worn),0.,1.),4.);
   float sky = smoothstep(-.21,.53,reflect(-eye,worn).y);
@@ -421,10 +424,10 @@ const timberShader = /*glsl*/`
 export const ridgeFogVertex = /*glsl*/`
   #include <fog_vertex>
   #if defined(USE_FOG) && defined(FOG_EXP2)
-    float above=(modelMatrix*vec4(transformed,1.)).y-valleyFloor;
+    float above=(modelMatrix*vec4(transformed,1.)).y+riverOrigin.y-valleyFloor;
     if(vFogDepth>80. && above>12.){
       float ridge=smoothstep(80.,122.,vFogDepth)*smoothstep(12.,32.,above);
-      ridge*=1.-smoothstep(23.,52.,cameraPosition.y-valleyFloor);
+      ridge*=1.-smoothstep(23.,52.,cameraPosition.y+riverOrigin.y-valleyFloor);
       float thinAir=mix(.88,.33,smoothstep(7.,98.,above));
       vFogDepth*=mix(1.,thinAir,ridge);
     }
@@ -453,7 +456,7 @@ function stratifiedMaterial(maps, kind, low) {
         vGrain = grain;
       #endif
       vMarks = vec2(0.);
-      vLandPos = (modelMatrix*vec4(transformed,1.)).xyz;
+      vLandPos = (modelMatrix*vec4(transformed,1.)).xyz+riverOrigin;
       vSurface = normal;`);
     shader.fragmentShader = common + mapping + (spray?rockFilmGLSL:'') + shader.fragmentShader
       .replace('#include <map_fragment>', `
@@ -501,7 +504,7 @@ function stratifiedMaterial(maps, kind, low) {
           float h=max(.001,(vLandPos.y-valleyFloor-5.)*.05);
           float column=.167+.684*(1.-exp(-h))/h;
           float altitude=smoothstep(7.,98.,vLandPos.y-valleyFloor);
-          float overlook=smoothstep(23.,52.,cameraPosition.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
+          float overlook=smoothstep(23.,52.,cameraPosition.y+riverOrigin.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
           float layer=mix(mix(.88,.33,altitude),column,(1.-rainState.x)*(1.-overlook));
           float depth=mix(vFogDepth,.91*d,ridge*(1.-overlook));
           vMarks.y=depth*mix(layer,1.,overlook);
@@ -512,7 +515,7 @@ function stratifiedMaterial(maps, kind, low) {
           float altitude = smoothstep(7.,98.,vLandPos.y-valleyFloor);
           // A descending view crosses the same valley haze in front of
           // the far rock as in front of the trees overlapping its base.
-          float overlook=smoothstep(23.,52.,cameraPosition.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
+          float overlook=smoothstep(23.,52.,cameraPosition.y+riverOrigin.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
           float air=(1.-rainState.x)*(1.-overlook);
           float path=fogDensity*vMarks.y;
           // The distant divide is seen through a second basin of valley air.
@@ -537,7 +540,11 @@ function stratifiedMaterial(maps, kind, low) {
   return mat;
 }
 
-function geometry(vertices, indices, data) {
+function geometry(vertices, indices, data,base) {
+  if(base)for(let i=0;i<vertices.length;i+=3){
+    vertices[i+1]-=base.y;
+    vertices[i+2]-=base.z;
+  }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
   geo.setAttribute('site',new THREE.Float32BufferAttribute(data,4));
@@ -589,13 +596,6 @@ export function terrainHeight(x,z,edge=abs(x-center(z))-width(z)) {
   }
   // The far benches level out about 21 m above the river.
   y-=smooth(74,205,edge)*max(0,y-h-21);
-  // The finite course closes in hummocky moraine at both ends.
-  if(z>ZMAX || z<ZMIN) {
-    const xz=noise(x*.031,z*.048), across=abs(x-center(z));
-    const margin=z>ZMAX ? z-ZMAX+across*.2+7*xz : ZMIN-z+across*.25+7*xz;
-    const rise=smooth(13,47,margin);
-    y+=rise*max(0,h+7+4.2*xz+noise(x*.27,z*.13)-y);
-  }
   return y;
 }
 
@@ -605,11 +605,13 @@ export function terrainSampler(geo) {
   // The optional root anchor belongs to the triangle sampler alone.
   if(!geo) return (x,z)=>terrainHeight(x,z)
   const p=geo.attributes.position
+  const base=geo.userData.base
   let cols=1
   while(cols<p.count && p.getZ(cols)===p.getZ(0))cols++
   const last=p.count/cols-1
   return function surface(x,z,anchor) {
-    if(z<p.getZ(0) || z>p.getZ(last*cols)) return terrainHeight(x,z)
+    z-=base.z
+    if(z<p.getZ(0) || z>p.getZ(last*cols)) return terrainHeight(x,z+base.z)
     let a=0,b=last
     while(b-a>1) {
       const mid=(a+b)>>1
@@ -638,19 +640,18 @@ export function terrainSampler(geo) {
       anchor.t=t
       anchor.u=(x-sx)/(p.getX(i+1)-p.getX(i))
     }
-    return sy+(x-sx)*(p.getY(i+1)-p.getY(i))/(p.getX(i+1)-p.getX(i))
+    return base.y+sy+(x-sx)*(p.getY(i+1)-p.getY(i))/(p.getX(i+1)-p.getX(i))
   }
 }
 
 // The same measured cross-sections as the numerical channel. Pack more samples
 // into the shallows and the banks than the outer forest.
-const bedTile=(z,zone)=>3*Math.floor(z/52)+zone;
 // Keep extra resolution at the banks where water depth falls rapidly.
 function bedFraction(v,bias){
   return v+bias*v*(1-v);
 }
 // Rocks in 4 m bins along the river, for local shading queries.
-function rockBins(){
+function rockBins(rocks){
   const bins=new Map();
   for(const r of rocks){
     const reach=r.rz*1.85;
@@ -661,7 +662,8 @@ function rockBins(){
   }
   return z=>bins.get(Math.floor(z/4))??[];
 }
-function makeBed(sim, low) {
+function makeBed(sim,low,base,rocks) {
+  const begin=base.z,end=begin+chunk;
   const positions=[], site=[], indices=[], grains=[];
   const tiles=new Map();
   const {nx,nz,row,sand,gravel,silt}=sim.grid;
@@ -669,9 +671,10 @@ function makeBed(sim, low) {
   const half=low?16:22;
   const side=half+bankOffsets.length;
   const cols=side*2+1;
-  const near=rockBins();
+  const near=rockBins(rocks);
   let rows = 0;
-  for(let z=ZMIN-98;z<=ZMAX+107;) {
+  // One halo on either side gives both neighbours the same normals.
+  for(let z=begin-.75;z<=end+.75;z+=.75) {
     const x0=center(z), radius=width(z), h=level(z);
     const nearby=near(z).filter(r=>abs(r.z-z)<r.rz*1.85);
     const bias=.59*smooth(14,55,radius);
@@ -682,16 +685,17 @@ function makeBed(sim, low) {
       const x=x0+Math.sign(i)*distance;
       const edge=distance-radius;
       const swash=(1.-smooth(.08,.9,abs(edge)))*(.049*noise(x*2.41,z*1.6)+.029*noise(x*.67,z*.72));
-      const y=terrainHeight(x,z,edge)+swash;
+      const y=edgeHeight(terrainHeight(x,z,edge)+swash);
       const k=positions.length/3;
       // The grain mix of the hydraulic cell under the vertex. The bed is
       // fixed, so this is set once.
-      if(abs(i)<=half && z>=ZMIN && z<=ZMAX) {
+      if(abs(i)<=half) {
         const a=clamp((.5+.5*Math.sign(i)*u)*nx-.5,0,nx-1.000001);
-        const b=clamp(row(z),0,nz-1.000001);
+        const b=row(z);
         const s=a-(a|0), t=b-(b|0), c=(b|0)*nx+(a|0);
         const w=[(1-s)*(1-t),s*(1-t),(1-s)*t,s*t];
-        const mix=f=>f[c]*w[0]+f[c+1]*w[1]+f[c+nx]*w[2]+f[c+nx+1]*w[3];
+        const next=(c+nx)%(nz*nx);
+        const mix=f=>f[c]*w[0]+f[c+1]*w[1]+f[next]*w[2]+f[next+1]*w[3];
         grains.push(mix(sand),mix(gravel),mix(silt),0);
       }else grains.push(.37,.56,.07,0);
       positions.push(x,y,z);
@@ -701,21 +705,20 @@ function makeBed(sim, low) {
         const d=((x-r.x)/r.rx)**2+((z-r.z)/r.rz)**2;
         ao = min(ao,.093+.907*smooth(.36,2.25,d));
       }
-      const margin=z<ZMIN || z>ZMAX ? max(edge,3*(y-h)):edge;
-      site.push(y-h,margin,ao,noise(x*.11,z*.11)+noise(x*.47,z*.47)*.26);
+      site.push(y-h,edge,ao,noise(x*.11,z*.11)+noise(x*.47,z*.47)*.26);
       if(i>-side && rows>0) {
         const zone=i<=-half-10?-1:i>half+10?1:0;
-        const key=bedTile(z,zone);
-        if(!tiles.has(key))tiles.set(key,[]);
-        tiles.get(key).push(k-cols-1,k-1,k-cols,k-cols,k-1,k);
+        if(z>begin&&z<=end){
+          if(!tiles.has(zone))tiles.set(zone,[]);
+          tiles.get(zone).push(k-cols-1,k-1,k-cols,k-cols,k-1,k);
+        }
         indices.push(k-cols-1,k-1,k-cols,k-cols,k-1,k);
       }
     }
     rows++;
-    // Finer rows through white water and ledges, coarser beyond the ends.
-    z+=z<ZMIN || z>ZMAX ? 4.2 : rapids(z)>.25 ? .75 : 1.12;
   }
-  const geo=geometry(positions,indices,site);
+  const geo=geometry(positions,indices,site,base);
+  geo.userData.base=base;
   geo.setAttribute('grain',new THREE.Float32BufferAttribute(grains,4));
   // Retain the source index order for terrain queries and normals.
   const layout={widths:new Map()};
@@ -783,14 +786,16 @@ function bevel(a,b,r) {
   return min(a,b)-overlap*overlap/(4*r);
 }
 
-function makeBoulders(group, material, low, surfaceAt, sortGranite) {
-  const random=rand(3381);
-  const shapes=[0,1,2,3,4,5].map(ico);
+let shapes;
+function makeBoulders(group,material,low,surfaceAt,base,rocks) {
+  const begin=base.z,end=begin+chunk;
+  const random=rand(hash(3381,begin,river.seed));
+  shapes??=[0,1,2,3,4,5].map(ico);
   const obstacles=[];
   const batches=new Map();
   function add({x,y,z,rx,ry,rz,rot,shelf=0,scree=false,chip=false,loose=false}, embankment=false) {
     // Talus batches stay short along the valley so culling keeps working.
-    const key=scree ? `talus${Math.sign(x-center(z))}:${Math.floor(z/110)}` : Math.floor(z/55);
+    const key=scree?'talus':0;
     if(!batches.has(key))batches.set(key,{vertices:[],indices:[],data:[]});
     const {vertices,indices,data}=batches.get(key);
     const start=vertices.length/3;
@@ -874,13 +879,13 @@ function makeBoulders(group, material, low, surfaceAt, sortGranite) {
     for(const i of form.indices)indices.push(start+i);
     if(rx>.33)obstacles.push({vertices,start:start*3,end:vertices.length,x,y,z,rx,ry,rz,ca,sa});
   }
-  for(const r of rocks)add(r);
+  for(const r of rocks)if(r.z>=begin&&r.z<end)add(r);
 
   // Gravel lenses, cobbles and rubble at the feet of larger erratics,
   // about one cluster per 1.8 m of river.
-  const lenses=Math.round((low?.31:.55)*(ZMAX-ZMIN));
+  const lenses=Math.round((low?.31:.55)*(end-begin));
   for(let i=0;i<lenses;i++) {
-    const z0=ZMIN+random()*(ZMAX-ZMIN);
+    const z0=begin+random()*(end-begin);
     const side=random()<.5?-1:1;
     const shore=random()<.54;
     const edge0=shore?random()*random()*5.6-.2 : -.71-random()*2.6;
@@ -893,7 +898,7 @@ function makeBoulders(group, material, low, surfaceAt, sortGranite) {
     }
   }
   // Small gravel lobes interrupt the straight wet/dry boundary of the bars.
-  for(let z0=ZMIN+random()*40;z0<ZMAX;z0+=25+40*random()) {
+  for(let z0=begin+random()*40;z0<end;z0+=25+40*random()) {
     const side=random()<.5?-1:1;
     for(let i=0;i<12;i++) {
       const z1=z0+random()*12;
@@ -909,8 +914,8 @@ function makeBoulders(group, material, low, surfaceAt, sortGranite) {
   // Exfoliated slabs lie across the grade, with a fan of smaller fragments
   // below them. Place them on the actual coarse terrain triangles, on the
   // valley sides 40-80 m from the river, one every 45-90 m.
-  const scatter=rand(74812);
-  for(let cz=ZMIN-40+scatter()*30;cz<ZMAX+40;cz+=45+45*scatter()) {
+  const scatter=rand(hash(74812,begin));
+  for(let cz=begin+scatter()*65;cz<end;cz+=45+45*scatter()) {
     const side=scatter()<.5?-1:1, size=2.5+2.3*scatter(), drift=(scatter()-.5)*1.7;
     const cx=center(cz)+side*(width(cz)+40+40*scatter());
     for(let i=0;i<(low?11:17);i++){
@@ -928,8 +933,8 @@ function makeBoulders(group, material, low, surfaceAt, sortGranite) {
   contactShading(batches,obstacles);
   for(const [key,{vertices,indices,data}] of batches){
     const upland=typeof key==='string';
-    const rocksMesh=new THREE.Mesh(geometry(vertices,indices,data),material);
-    if(!upland)rocksMesh.geometry.userData.rockBar=sortGranite;
+    const rocksMesh=new THREE.Mesh(geometry(vertices,indices,data,base),material);
+    if(!upland)rocksMesh.geometry.userData.rockBar=true;
     rocksMesh.name=upland?'Granite talus':'Granite erratics and cobble bars';
     rocksMesh.castShadow=!upland;
     rocksMesh.receiveShadow=true;
@@ -940,10 +945,11 @@ function makeBoulders(group, material, low, surfaceAt, sortGranite) {
 // Stranded pine trunks have a root fan upstream, snapped branch stubs and a
 // wet tip in the shallows. Sweep tapered rings through the centreline; store
 // distance and azimuth for the bark texture so the fibres follow each branch.
-function makeDriftwood(group,material,bed,low) {
+function makeDriftwood(group,material,bed,low,base) {
+  const begin=base.z,end=begin+chunk;
   const vertices=[],indices=[],data=[];
   const point=(x,y,z)=>new THREE.Vector3(x,y,z);
-  const random=rand(54331);
+  const random=rand(hash(54331,begin));
 
   // Parallel transport keeps the lobed cross section stable around bends.
   // Grain coordinates follow arc length and the local radius at the base.
@@ -1007,7 +1013,7 @@ function makeDriftwood(group,material,bed,low) {
   // One stranded trunk every 40-110 m of bank: side, root station,
   // reach and radius, m.
   const logs=[];
-  for(let z=ZMIN+random()*60;z<ZMAX;z+=40+70*random())
+  for(let z=begin+random()*60;z<end;z+=40+70*random())
     logs.push([random()<.5?-1:1,z,2.4+1.3*random(),.07+.07*random()]);
   for(const [side,z,reach,r] of logs) {
     const root=seat(z,side,.28+.35*random(),r);
@@ -1063,7 +1069,8 @@ function makeDriftwood(group,material,bed,low) {
       }
     }
   }
-  const wood=new THREE.Mesh(geometry(vertices,indices,data),material);
+  if(!vertices.length)return;
+  const wood=new THREE.Mesh(geometry(vertices,indices,data,base),material);
   wood.castShadow=wood.receiveShadow=true;
   wood.name='Driftwood and broken roots';
   group.add(wood);
@@ -1183,7 +1190,7 @@ function makeMassifs(group, material, low) {
   // occasional jointed fin stepping down from a taller wall.
   const pick=rand(9127);
   for(const side of [-1,1]) {
-    for(let z=ZMIN-260+120*pick();z<ZMAX+420;z+=120+90*pick()) {
+    for(let z=-360+120*pick();z<560;z+=120+90*pick()) {
       const rx=55+65*pick(), rz=70+60*pick(), reach=max(rx,rz);
       // The river may swing toward the wall within its footprint.
       let swing=0;
@@ -1254,36 +1261,45 @@ function makeSkyline(group,material,low) {
   return ring;
 }
 
-export function createLandscape(ctx,sortGranite=true) {
+export function makeLandscapeChunk(group,sim,low,base,rocks) {
+  const bed=makeBed(sim,low,base,rocks);
+  drawTiles(group,bed.geo,bed.tiles.values(),'bed','Channel bed and riparian terraces',true,null,bed.layout);
+  const sample=terrainSampler(bed.geo);
+  makeBoulders(group,'boulder',low,sample,base,rocks);
+  makeDriftwood(group,'wood',sample,low,base);
+  return sample;
+}
+
+export function createLandscape(ctx) {
   const {scene,sim,params,low,sunDepth,camera}=ctx;
   const group=new THREE.Group();
   group.name='Sierra bathymetry and geology';
   const maps=loadMaps(low,ctx.assets);
   if(sunDepth)maps.sunlightDepth=sunDepth;
   maps.valleyFloor=valleyFloor;
+  maps.riverOrigin=ctx.origin;
   maps.rainState={value:new THREE.Vector4(0,0,0,0)};
   const shower=rainWetness(maps.rainState.value);
   const coating=low?null:rockFilm(sim,maps);
-  const bed=makeBed(sim,low);
-  const bedMaterial=stratifiedMaterial(maps,'bed',low);
-  drawTiles(group,bed.geo,bed.tiles.values(),bedMaterial,
-    'Channel bed and riparian terraces',true,null,bed.layout);
-  bed.tiles.clear();bed.layout.widths.clear();
-  makeBoulders(group,stratifiedMaterial(maps,'boulder',low),low,terrainSampler(bed.geo),sortGranite);
-  makeDriftwood(group,stratifiedMaterial(maps,'wood',low),terrainSampler(bed.geo),low);
+  const materials={};
+  for(const kind of ['bed','boulder','wood'])materials[kind]=stratifiedMaterial(maps,kind,low);
   const alpine=stratifiedMaterial(maps,'peak',low);
-  makeMassifs(group,alpine,low);
+  const walls=new THREE.Group();
+  makeMassifs(walls,alpine,low);
+  installSpanCulling(walls);
+  group.add(walls);
   const crest=makeSkyline(group,alpine,low);
   installSpanCulling(group);
   scene.add(group);
   function follow(){
     if(!camera)return;
     const {x,z}=camera.position;
-    valleyFloor.value=level(clamp(z,ZMIN,ZMAX));
+    valleyFloor.value=level(z);
+    walls.position.set(x,valleyFloor.value,z);
     crest.position.set(x,valleyFloor.value,z+30);
   }
   follow();
-  return {group,maps,bedGeo:bed.geo,
+  return {group,maps,materials,
     resetSurge(){coating?.reset();shower.reset();},
     update(dt,time=maps.rainState.value.y+dt) {
       shower.update(dt,time,params.storm,ctx.study?.active||ctx.tour?.active);

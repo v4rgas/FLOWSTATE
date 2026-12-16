@@ -194,7 +194,7 @@ export const opticsGLSL = /* glsl */`
       // hit.w is reciprocal mirror view depth. A cobble between the
       // reflected eye and this facet cannot be the reflected object.
       float ahead=smoothstep(-.06,.68,1./max(.001,hit.w)-vMirror.w);
-      float reach=clamp(length(hit.xyz/max(.0001,hit.w)-vWorld),.05,220.);
+      float reach=clamp(length(hit.xyz/max(.0001,hit.w)+riverOrigin-vWorld),.05,220.);
       reach=mix(reach,169.,step(.99997,depth));
       float folded=smoothstep(.05,.26,vHydro.a)*(1.-smoothstep(-.035,.12,incident.y));
       distanceToHit=mix(28.,reach,trust*ahead*(1.-folded));

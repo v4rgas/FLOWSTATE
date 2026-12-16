@@ -2,25 +2,26 @@ import {frothMap} from './materials.js'
 import {createSkyline} from './snell.js';
 import {portPack} from './port-normal.js';
 import {makeCrowns,rollerReliefGLSL,rollerHead,maxRollerShift} from './crowns.js';
-import {flowGLSL,flowMap} from './flow-map.js';
+import {flowGLSL,flowMap,streamTexture} from './flow-map.js';
 import {softenSun} from './sun.js';
 import {hullLightGLSL} from './hull-light.js';
 import {shoreGain} from './swash.js';
 import {portRadius} from './waterline.js';
-import {reachIndices,createReachCuller} from './reach-culling.js';
+import {strips,reachIndices,createReachCuller} from './reach-culling.js';
 import {breakingGLSL} from './breaking.js';
 import {windowGLSL} from './dive.js';
 import * as THREE from '../node_modules/three/build/three.module.js';
 import { opticsGLSL } from './optics.js';
 import { makePackets, rollerGLSL } from './rollers.js';
-import {coupleReturn} from './return-light.js';
+import {coupleReturn,returnSections} from './return-light.js';
 import { makeWind } from './capillary.js';
 import { breeze, gravityHeight, gravityGLSL } from './breeze.js';
 import { makeFoam } from './foam.js';
 import { makeStones, stoneGLSL } from './stones.js';
 import { createRain } from './rain.js';
 import { makeWake,wakeCoordGLSL } from './wake.js';
-import { ZMIN, ZMAX, width, center, level, rapids, clamp, smooth, rocks } from './world.js';
+import {chunk,extent,edgeHeight} from './window.js';
+import { width, center, level, rapids, clamp, smooth, river } from './world.js';
 
 // One periodic tile supplies two wave slopes, an intensity field and the
 // distance to the nearest bubble edge. Built once, so all octaves mip cleanly.
@@ -99,81 +100,80 @@ function surfaceAtlas() {
 // exposed boulder rims and paired downstream shear layers in channel space.
 // The live solution supplies both the energy and advection of the resulting
 // foam. This texture alone contains no moving water.
-// The texture shares the hydraulic grid's v coordinate. About 4.5 rows
+// The texture shares the hydraulic grid's v coordinate. Four rows
 // per metre resolve the bow ring of a 20 cm stone.
-function wakeTexture({zmin:ZMIN,span}, stones=rocks) {
-  const length = span.value.y;
-  const nx = 256, nz = Math.min(16384, Math.ceil(4.45*length));
-  const stride = length/nz;
-  const data = new Uint8Array(nx*nz*4);
-  const sq = x => x*x;
-  for (const stone of stones) {
-    const {x,z,rx,ry,rz,y,rot} = stone;
-    if (Math.abs(x-center(z)) > width(z)+rx*.86 || y+ry<level(z)-.23 || rx<.18) continue;
-    const scale = Math.sqrt(1 - sq(clamp((level(z)-y)/ry,0,.88)));
-    const head=clamp((y+ry-level(z))/1.5,0,1);
-    const w = width(z), u = (x-center(z))/w;
-    // The hydraulic obstacle is rotated. Use its projected width for
-    // the wake and keep the waterline fixed to the rock in world space.
-    const cs=Math.cos(rot),sn=Math.sin(rot);
-    const r=Math.hypot(rx*cs,rz*sn)*scale,l=Math.hypot(rx*sn,rz*cs);
-    const radius=Math.sqrt(rx*rz);
-    const side = 1.55*r+1.28, tail = 2.4 + 3.1*r;
-    const lo = Math.max(0,Math.floor((z-l-.9-ZMIN)/stride));
-    const hi = Math.min(nz,Math.ceil((z+Math.max(tail,l+.9)-ZMIN)/stride));
-    for (let j=lo; j<hi; j++) {
-      const row = ZMIN+(j+.5)*stride, d = row-z, span = width(row);
-      const drift = smooth(.1,2.8,d);
-      const mid=center(row),shift=(mid+span*u-x)*drift;
-      const left=x+shift-mid;
-      // The bow ring is the band where the steady waterline cuts the
-      // stone, widened inward by 5 cm so the rim survives filtering.
-      const dip=level(row)-y;
-      const rim=Math.sqrt(1-sq(clamp(dip/ry,0,.88)));
-      const inner=Math.sqrt(1-sq(clamp((dip+.05)/ry,0,1)));
-      const exposed=1-.90*smooth(0,.34,dip-ry);
-      const contact=d<l+.9?shift:0;
-      const start = Math.max(0,Math.floor((.5+.5*(left-side-Math.max(0,contact))/span)*nx));
-      const last = Math.min(nx,Math.ceil((.5+.5*(left+side-Math.min(0,contact))/span)*nx));
-      const curl = .24 * Math.sin(d*3.1/(r+.38) + z) * drift;
-      for (let i=start; i<last; i++) {
-        const offset = (2*(i+.5)/nx-1)*span-left;
-        const idx = (j*nx+i)*4;
-        // Only the detached shear layers follow the bend. Evaluate the
-        // bow in the local granite axes, including the channel grade.
-        const across=offset+shift;
-        const radial=Math.sqrt(sq((cs*across-sn*d)/rx)+sq((sn*across+cs*d)/rz));
-        const gap=radial-clamp(radial,inner,rim);
-        const crest=exposed*Math.exp(-sq(gap*radius/(.17+.132*r)));
-        const lateral = Math.abs(offset-curl);
-        const lane = r*(1.0-.27*drift);
-        const width = .13 + .16*r+.031*d;
-        const wake = smooth(-.08,.36,d)*(1-smooth(.12*tail,tail,d))
-                     * Math.exp(-sq((lateral-lane)/width));
-        const bow=Math.round(255*crest),tailStrength=Math.round(255*wake);
-        if(bow>data[idx]){
-          // Local roof height lets the outer rim drown first. The
-          // detached wake retains the height of the whole stone.
-          const roof=ry*Math.sqrt(Math.max(0,1-radial*radial))-dip;
-          data[idx]=bow;
-          data[idx+2]=Math.round(bow*clamp(roof/1.5,0,1));
+function wakeTexture(grid,renderer) {
+  const nx=256,rate=4,nz=rate*grid.nz,stride=1/rate;
+  const texture=new THREE.DataTexture(new Uint8Array(nx*nz*4),nx,nz,THREE.RGBAFormat);
+  texture.minFilter=texture.magFilter=THREE.LinearFilter;
+  return streamTexture(renderer,grid,texture,rate,paint);
+  function paint(data,first,begin,count){
+    data.fill(0,first*nx*4,(first+count)*nx*4);
+    const stones=river.rocksNear(begin-18,begin+count/rate+6);
+    const sq = x => x*x;
+    for (const stone of stones) {
+      const {x,z,rx,ry,rz,y,rot} = stone;
+      if (Math.abs(x-center(z)) > width(z)+rx*.86 || y+ry<level(z)-.23 || rx<.18) continue;
+      const scale = Math.sqrt(1 - sq(clamp((level(z)-y)/ry,0,.88)));
+      const head=clamp((y+ry-level(z))/1.5,0,1);
+      const w = width(z), u = (x-center(z))/w;
+      // The hydraulic obstacle is rotated. Use its projected width for
+      // the wake and keep the waterline fixed to the rock in world space.
+      const cs=Math.cos(rot),sn=Math.sin(rot);
+      const r=Math.hypot(rx*cs,rz*sn)*scale,l=Math.hypot(rx*sn,rz*cs);
+      const radius=Math.sqrt(rx*rz);
+      const side = 1.55*r+1.28, tail = 2.4 + 3.1*r;
+      const lo = Math.max(0,Math.floor((z-l-.9-begin)/stride));
+      const hi = Math.min(count,Math.ceil((z+Math.max(tail,l+.9)-begin)/stride));
+      for (let j=lo; j<hi; j++) {
+        const row = begin+(j+.5)*stride, d = row-z, span = width(row);
+        const drift = smooth(.1,2.8,d);
+        const mid=center(row),shift=(mid+span*u-x)*drift;
+        const left=x+shift-mid;
+        // The bow ring is the band where the steady waterline cuts the
+        // stone, widened inward by 5 cm so the rim survives filtering.
+        const dip=level(row)-y;
+        const rim=Math.sqrt(1-sq(clamp(dip/ry,0,.88)));
+        const inner=Math.sqrt(1-sq(clamp((dip+.05)/ry,0,1)));
+        const exposed=1-.90*smooth(0,.34,dip-ry);
+        const contact=d<l+.9?shift:0;
+        const start = Math.max(0,Math.floor((.5+.5*(left-side-Math.max(0,contact))/span)*nx));
+        const last = Math.min(nx,Math.ceil((.5+.5*(left+side-Math.min(0,contact))/span)*nx));
+        const curl = .24 * Math.sin(d*3.1/(r+.38) + z) * drift;
+        for (let i=start; i<last; i++) {
+          const offset = (2*(i+.5)/nx-1)*span-left;
+          const idx = ((first+j)*nx+i)*4;
+          // Only the detached shear layers follow the bend. Evaluate the
+          // bow in the local granite axes, including the channel grade.
+          const across=offset+shift;
+          const radial=Math.sqrt(sq((cs*across-sn*d)/rx)+sq((sn*across+cs*d)/rz));
+          const gap=radial-clamp(radial,inner,rim);
+          const crest=exposed*Math.exp(-sq(gap*radius/(.17+.132*r)));
+          const lateral = Math.abs(offset-curl);
+          const lane = r*(1.0-.27*drift);
+          const width = .13 + .16*r+.031*d;
+          const wake = smooth(-.08,.36,d)*(1-smooth(.12*tail,tail,d))
+                       * Math.exp(-sq((lateral-lane)/width));
+          const bow=Math.round(255*crest),tailStrength=Math.round(255*wake);
+          if(bow>data[idx]){
+            // Local roof height lets the outer rim drown first. The
+            // detached wake retains the height of the whole stone.
+            const roof=ry*Math.sqrt(Math.max(0,1-radial*radial))-dip;
+            data[idx]=bow;
+            data[idx+2]=Math.round(bow*clamp(roof/1.5,0,1));
+          }
+          if(tailStrength>data[idx+1]){data[idx+1]=tailStrength;data[idx+3]=Math.round(tailStrength*head);}
         }
-        if(tailStrength>data[idx+1]){data[idx+1]=tailStrength;data[idx+3]=Math.round(tailStrength*head);}
       }
     }
   }
-  const texture = new THREE.DataTexture(data,nx,nz,THREE.RGBAFormat);
-  texture.generateMipmaps = true;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.needsUpdate = true;
-  return texture;
 }
 
 // One strip of the water surface. Rows follow the channel and columns
 // span the wetted width plus a 1.05 m margin over each bank, where the
 // bed depth test trims the mesh at the waterline.
-function reach(begin,end,dz,columns,span,first=0,total=columns) {
+function reach(base,dz,columns) {
+  const begin=base.z,end=begin+chunk;
   const rows=Math.ceil((end-begin)/dz),stride=columns+1;
   const n = (rows + 1) * stride;
   const index=reachIndices(rows,columns);
@@ -190,12 +190,12 @@ function reach(begin,end,dz,columns,span,first=0,total=columns) {
     const taper=(width(z+.08)-width(z-.08))/.16;
     for (let i = 0; i <= columns; i++) {
       const v = j * stride + i;
-      const dx = (2*(first+i)/total-1)*(w+1.05);
+      const dx = (2*i/columns-1)*(w+1.05);
       p[3*v] = x0 + dx;
-      p[3*v+1] = y;
-      p[3*v+2] = z;
+      p[3*v+1] = edgeHeight(y)-base.y;
+      p[3*v+2] = z-begin;
       uv[2*v] = .5 + .5 * dx / w;
-      uv[2*v+1] = (z - span.x) / span.y;
+      uv[2*v+1] = z/extent;
       profile[2*v] = dx;
       profile[2*v+1] = slope;
       section[2*v]=Math.min(255,Math.round(255*6/w));
@@ -208,6 +208,7 @@ function reach(begin,end,dz,columns,span,first=0,total=columns) {
   g.setAttribute('sectionData', new THREE.BufferAttribute(section, 2, true));
   g.setAttribute('profile', new THREE.BufferAttribute(profile, 2));
   g.setIndex(new THREE.BufferAttribute(index, 1));
+  g.userData.blocks=strips(g,columns,maxRollerShift);
   return g;
 }
 
@@ -219,6 +220,7 @@ const shared = /* glsl */`
   uniform float headSea, gustClock;
   uniform vec3 rollerPace;
   // World z of the grid's first row edge and the grid length in metres.
+  uniform vec3 riverOrigin;
   uniform vec2 span;
   uniform vec4 climate; // warm sun, storm fraction, optical clarity, polarizer
   uniform sampler2D frothMap, foamHistory;
@@ -284,13 +286,14 @@ const vertexShader = shared + /* glsl */`
   uniform vec2 deltaGrid;
   void main() {
     vec4 hydro = flowAt(uv);
-    vec2 st = position.xz;
+    vec3 localPoint=(modelMatrix*vec4(position,1.)).xyz;
+    vec3 world=localPoint+riverOrigin;
+    vec2 st = world.xz;
     float foamZone = hydro.a;
     float fade = 1. - smoothstep(.87, 1.02, abs(uv.x * 2. - 1.));
     vec4 swell = texture2D(atlas, st * vec2(.023, .042) + vec2(-.016,-.034)*clock);
     vec4 ripple = texture2D(atlas, st * vec2(.053,.067) + vec2(.013,-.087)*clock);
     float amp = (.038 + .21*foamZone) * fade;
-    vec3 world = position;
     // 1/(4 * half-width), and dx/dz at constant u. The factor four
     // includes the full width and the two-sided difference stencil.
     vec2 metric=vec2(sectionData.x/24.,(255.*sectionData.y-128.)/38.);
@@ -373,9 +376,9 @@ const vertexShader = shared + /* glsl */`
     // A rising lip can reach the near plane even at the river's 66 cm
     // flight floor. Ease the highest crests close to the lens, except
     // in the chute view, which looks through the rapid on purpose.
-    float high=world.y-cameraPosition.y+.311;
+    float high=world.y-riverOrigin.y-cameraPosition.y+.311;
     if(!rapidCamera && high>0.){
-      vec2 d=world.xz-cameraPosition.xz;
+      vec2 d=world.xz-riverOrigin.xz-cameraPosition.xz;
       float r2=dot(d,d);
       if(r2<.98*.98){
         float lens=1.-smoothstep(.31*.31,.98*.98,r2);
@@ -391,7 +394,7 @@ const vertexShader = shared + /* glsl */`
     vGrid = uv;
     vec2 rel = world.xz - hullPose.xy;
     vHull = vec2(dot(rel,vec2(hullPose.w,-hullPose.z)),dot(rel,hullPose.zw));
-    vec4 worldPosition = vec4(world, 1.);
+    vec4 worldPosition=vec4(world-riverOrigin,1.);
     vec4 mvPosition = viewMatrix * worldPosition;
     vec3 transformedNormal = mat3(viewMatrix) * vPlane;
     vClip = projectionMatrix * mvPosition;
@@ -505,7 +508,7 @@ const fragmentShader = shared + /* glsl */`
   // colour coordinate, water path and unbent terrain depth gap.
   vec4 bedRay(vec2 screen,vec3 V,vec3 ray,float depth){
     float basePath=thickness(screen);
-    float radial=length(cameraPosition-vWorld)/max(.01,vClip.w);
+    float radial=length(cameraPosition+riverOrigin-vWorld)/max(.01,vClip.w);
     float vertical=min(depth,max(0.,basePath*radial*max(.21,V.y)));
     float distanceAlongRay=vertical/max(.52,-ray.y);
     // Project only the displacement to keep precision far downstream.
@@ -731,7 +734,7 @@ const fragmentShader = shared + /* glsl */`
     // larger shifts for the distant horizon and soften the finest glints.
     vec3 R=reflect(-V,N);
     R.y=max(R.y,.006);
-    vec4 reflected=mirrorMatrix*vec4(vWorld+R*36.,1.);
+    vec4 reflected=mirrorMatrix*vec4(vWorld-riverOrigin+R*36.,1.);
     vec2 mirrorUV=reflected.xy/max(.001,reflected.w);
     vec3 environment=texture2D(reflection,mirrorUV,-.35).rgb;
     float rim=max(abs(mirrorUV.x-.5),abs(mirrorUV.y-.5));
@@ -865,7 +868,7 @@ const fragmentShader = shared + /* glsl */`
     vec4 velocity = moving ? vHydro : flowAt(vGrid);
     float z = span.x+span.y*vGrid.y;
     vec2 st = vWorld.xz;
-    vec3 V = normalize(cameraPosition - vWorld);
+    vec3 V = normalize(cameraPosition+riverOrigin-vWorld);
     float tke = velocity.a;
     #ifdef HISTORY
       // Keep a material coordinate over an advancing lip. Sampling only
@@ -1267,7 +1270,7 @@ const fragmentShader = shared + /* glsl */`
   }
 
   void main() {
-    if(waterline && distance(cameraPosition,vWorld)<${portRadius.toFixed(4)})discard;
+    if(waterline && distance(cameraPosition+riverOrigin,vWorld)<${portRadius.toFixed(4)})discard;
     interfaceTag=waterline&&!gl_FrontFacing?.13:.43;
     vec3 colour=shadeRiver(.5 + .5*vClip.xy / vClip.w);
     gl_FragColor=vec4(colour,interfaceTag);
@@ -1292,7 +1295,11 @@ function rowSpacing(begin,end,low){
   return low?.71-.4*t:.43-.24*t;
 }
 // Each strip is one culling unit and stays below the 16-bit index limit.
-const stripLength=40;
+export function makeWaterChunk(base,low){
+  const spacing=rowSpacing(base.z,base.z+chunk,low);
+  const detailed=reach(base,spacing*(low?1.38:1),low?58:144);
+  return low?[detailed,reach(base,spacing*2.22,36)]:[detailed];
+}
 
 export function createWater(ctx) {
   const {scene, camera, renderer, sim, params, sunDir, reflection, refraction, low} = ctx;
@@ -1310,6 +1317,7 @@ export function createWater(ctx) {
   froth.anisotropy=low?1:2;
   const span=sim.grid.span.value;
   const uniforms = {
+    riverOrigin:ctx.origin,sections:{value:returnSections(sim.grid,renderer)},
     ...stones.uniforms, wavePackets:packets.uniform,rollerPace:packets.pace,
     floatPair:{value:new THREE.Vector4(0,-1e4,0,-1e4)},
     portPlane:{value:new Float32Array(3)},
@@ -1324,7 +1332,7 @@ export function createWater(ctx) {
     wakeMap:local.map,wakeRegion:local.region,wakeResidual:local.residual,
     wakeDrift:local.drift,wakeAdvection:local.advection,
     deltaGrid: {value: new THREE.Vector2(1 / sim.grid.nx, 1 / sim.grid.nz)},
-    channel: {value:field.channel}, flowTime:field.flowTime, wakeMask: {value: wakeTexture(sim.grid)},
+    channel: {value:field.channel}, flowTime:field.flowTime, wakeMask: {value: wakeTexture(sim.grid,renderer)},
     climate:{value:new THREE.Vector4(0,0,1,0)}, motor:{value:false}, hullPose: {value: new THREE.Vector4(1e5,0,0,1)},
     clipPlanes: {value: new THREE.Vector2(camera.near, camera.far)},
     mirrorMatrix: {value: reflection.matrix}, reflection: {value: reflection.texture},
@@ -1347,35 +1355,33 @@ export function createWater(ctx) {
   // Sample the same filtered depth attachment as trees and granite. On
   // High four bilinear comparisons reproduce the software PCF kernel.
   softenSun(material,ctx.sunDepth,low,true);
-  const columns = low ? 58 : 144;
-  // Maximum travel from the bounded orbital term in the vertex shader.
-  const reaches = createReachCuller(camera,renderer.domElement,aeration?maxRollerShift:0);
-  const strips=[];
-  const step=low?1.38:1;
-  for(let begin=ZMIN;begin<ZMAX;begin+=stripLength){
-    const end=Math.min(ZMAX,begin+stripLength);
-    const spacing=rowSpacing(begin,end,low);
-    const detailed=reach(begin,end,spacing*step,columns,span);
-    const segment=new THREE.Mesh(detailed,material);
-    segment.receiveShadow=true;
-    const coarse=low?reach(begin,end,spacing*2.22,36,span):detailed;
-    reaches.add(segment,columns,coarse,36);
-    group.add(segment);
-    strips.push({begin,end,geometry:detailed});
+  const columns=low?58:144;
+  const reaches=createReachCuller(camera,renderer.domElement);
+  const strips=new Map();
+  function attach(base,[geometry,coarse]){
+    const mesh=new THREE.Mesh(geometry,material);
+    mesh.position.copy(base);
+    mesh.receiveShadow=true;
+    const remove=reaches.add(mesh,coarse);
+    group.add(mesh);
+    strips.set(base.z,geometry);
+    return ()=>{
+      remove();
+      group.remove(mesh);
+      strips.delete(base.z);
+      if(rapid?.geometry===geometry){rapid.dispose();rapid=null;}
+    };
   }
   const crowns=makeCrowns(ctx,uniforms,aeration,group,crestAt);
   scene.add(group);
-  // The underwater view of a rapid builds its volume on the strip under
-  // the eye. Volumes stay cached, since a swimmer drifts back and forth.
-  const volumes=new Map();
   let rapid=null;
   function rapidAt(z){
-    const strip=strips.find(s=>z>=s.begin&&z<s.end)??strips[strips.length-1];
-    if(!volumes.has(strip))
-      volumes.set(strip,createRapidVolume(ctx,strip.geometry,columns,uniforms,vertexShader,shared,material.defines));
-    const next=volumes.get(strip);
-    if(rapid&&rapid!==next)rapid.clear();
-    return next;
+    const begin=Math.floor(z/chunk)*chunk,geometry=strips.get(begin);
+    if(rapid?.geometry!==geometry){
+      rapid?.dispose();
+      rapid=createRapidVolume(ctx,geometry,columns,uniforms,vertexShader,shared,material.defines);
+    }
+    return rapid;
   }
   function update(dt,time) {
     uniforms.rapidCamera.value=!!ctx.chute;
@@ -1473,7 +1479,7 @@ export function createWater(ctx) {
   // guard before the stage asks. Include the launch refinement, which
   // shares this material but has independent visibility.
   const reflects=mesh=>mesh.visible&&mesh.material===material;
-  return {group,get mirrorVisible(){return group.children.some(reflects);},get rapids(){return ctx.chute?rapid:null;},update,setMoving,invalidate,splash:stones.splash,clearStones:stones.clear, atlas:surface, wind, headSea:turn.headSea, surfaceAt, crestAt, packetUniform:packets.uniform,
+  return {group,attach,get mirrorVisible(){return group.children.some(reflects);},get rapids(){return ctx.chute?rapid:null;},update,setMoving,invalidate,splash:stones.splash,clearStones:stones.clear, atlas:surface, wind, headSea:turn.headSea, surfaceAt, crestAt, packetUniform:packets.uniform,
           wakeMap:local.map, wakeRegion:local.region, wakeResidual:local.residual, hullPose:uniforms.hullPose,
           motor:uniforms.motor,discharge:uniforms.discharge,inspectWake:local.inspect,
           inspectFoam:aeration?.inspect, clearFoam};

@@ -139,7 +139,7 @@ const vertex=/* glsl */`
     // translation does not stretch it or shorten its breakup time.
     vec2 xz=p.xz+forward*(along+ahead*age)+across*(lateral+(spread+carry)*age)+flow.xy*age;
     float y=p.y+height-(prop?.034:.013)-.014*v*v;
-    world=vec3(xz.x,y,xz.y);
+    world=modelMatrix[3].xyz+vec3(xz.x,y,xz.y);
     // Keep the large lobes on the release clock. Give small holes
     // a scale in metres, partway between the release point and the
     // flying water. Include rise so a near-vertical fan has texture.

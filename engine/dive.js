@@ -55,13 +55,13 @@ export const windowGLSL=/* glsl */`
     // reflected ray, recover its distance from the mirror's depth pass.
     // Reject off-axis hits, sky and the wrong side of the waterline.
     float reach=clamp(depth,.29,3.85);
-    vec4 hit=mirrorMatrix*vec4(vWorld+R*min(9.,reach/max(.24,-R.y)),1.);
+    vec4 hit=mirrorMatrix*vec4(vWorld-riverOrigin+R*min(9.,reach/max(.24,-R.y)),1.);
     vec2 uv=hit.xy/max(.01,hit.w);
     float rim=max(abs(uv.x-.5),abs(uv.y-.5));
     float valid=1.-smoothstep(.42,.52,rim);
     float d=textureLod(reflectDepth,uv,0.).r;
     vec4 mirrorHit=mirrorInverse*vec4(uv,d,1.);
-    vec3 delta=mirrorHit.xyz/max(.00001,mirrorHit.w)-vWorld;
+    vec3 delta=mirrorHit.xyz/max(.00001,mirrorHit.w)+riverOrigin-vWorld;
     float along=clamp(dot(delta,R),.05,15.);
     float miss=length(delta-R*along);
     float confidence=valid*(1.-smoothstep(.054,.27,miss/(.5+along)))

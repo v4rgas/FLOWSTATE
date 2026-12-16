@@ -1,4 +1,4 @@
-import {center,width,level,ZMIN,ZMAX} from './world.js';
+import {center,width,level} from './world.js';
 
 // A spherical port centred at the eye. A ray leaves this glass either in
 // air or under water. Its first visible surface face gives the side, even
@@ -7,9 +7,9 @@ export const portRadius=.204;
 const portSpeed=2.14;
 
 // The submerged camera can move anywhere inside the banks, clear of the
-// fine surface mesh's edges and of the closing moraines at both ends.
+// fine surface mesh's edges.
 export function chuteMargin(x,z){
-  return Math.min(z-ZMIN-4,ZMAX-4-z,width(z)-1.65-Math.abs(x-center(z)));
+  return width(z)-1.65-Math.abs(x-center(z));
 }
 
 // Trust the water mesh for the side of the glass a ray leaves from,

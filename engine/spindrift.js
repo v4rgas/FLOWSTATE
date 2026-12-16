@@ -2,7 +2,7 @@
 // lobes and free droplets. They share a takeoff point on the wave train
 // and a single instanced draw, including the tiny ballistic droplets.
 import * as T from '../node_modules/three/build/three.module.js';
-import {center,width,level,rand,smooth,ZMIN,ZMAX} from './world.js';
+import {center,width,level,rand,smooth} from './world.js';
 
 const vertex=/* glsl */`
   #include <common>
@@ -49,7 +49,7 @@ const vertex=/* glsl */`
       float fall=t*4.905/up;
       vec2 jet=axis*(.65+.20*speed+1.04*h.x)+crossflow*(h.y-.5)*3.;
       vec2 p=launch.xz+t*jet+crossflow*(h.w-.5)*span;
-      point=vec3(p.x,launch.y+t*(up-4.905*t),p.y);
+      point=modelMatrix[3].xyz+vec3(p.x,launch.y+t*(up-4.905*t),p.y);
       mvPosition=viewMatrix*vec4(point,1.);
       vec3 velocity=mat3(viewMatrix)*vec3(jet.x,up-9.81*t,jet.y);
       // Approaching the eye also moves an off-axis drop across the image.
@@ -114,7 +114,7 @@ const vertex=/* glsl */`
         fold=vec3(-axis.x*rise-side.x*run,run,-axis.y*rise-side.y*run);
       }
       vec2 p=launch.xz+axis*advance+crossflow*spread;
-      point=vec3(p.x,y,p.y);
+      point=modelMatrix[3].xyz+vec3(p.x,y,p.y);
       sheet=vec4(local*(crest.x<0.?1.63:1.18),s,v);
       // The receiving water falls away below a spilling front. Estimate
       // its descent for breakup only. The mesh keeps its ballistic height,
@@ -372,7 +372,7 @@ export function makeSpindrift(ctx,group){
   function update(dt,time){
     const eye=camera.position;
     if(params.view!=='natural'||ctx.submerged||
-       eye.z<ZMIN||eye.z>ZMAX||Math.abs(eye.y-level(eye.z))>24){
+       Math.abs(eye.y-level(eye.z))>24){
       mesh.visible=false;
       shape.instanceCount=count=0;
       tick=-1;

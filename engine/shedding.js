@@ -3,7 +3,7 @@
 // depth arrays. Scale each oscillator with the incident velocity and the
 // cross-stream width. Geometry and its derivatives are built only once.
 // https://doi.org/10.1029/2024WR038282
-import {clamp,smooth,level,width,center} from './world.js';
+import {flowGain,clamp,smooth,level,width,center} from './world.js';
 
 const tau=2*Math.PI, k=tau/4.2;
 function shedRate(speed,diameter){
@@ -11,8 +11,7 @@ function shedRate(speed,diameter){
   const rate=.21*speed/diameter;
   return rate<=1.18?rate:1.18+.42*Math.tanh((rate-1.18)/.42);
 }
-export function createShedding(rocks,{nx,nz,dz,row:rowOf,station,depth},dx,psi){
-  const size=nx*nz;
+export function createShedding(rocks,{nx,dz,slot,depth,zmin},dx,psi,start,end){
   const obstacle=[], cells=[], coefficients=[];
   const sorted=rocks.map(({x,y,z,rx,ry,rz,rot})=>{
     const a=rx*Math.cos(rot),b=rz*Math.sin(rot);
@@ -30,8 +29,9 @@ export function createShedding(rocks,{nx,nz,dz,row:rowOf,station,depth},dx,psi){
       crown.height=crown.top-bottom;
       continue;
     }
-    const row=clamp(Math.floor(rowOf(z)+.5),0,nz-1);
-    const j=clamp(Math.floor(rowOf(z-d)+.5),0,nz-1);
+    const row=Math.floor(z);
+    if(row>=end||row+1+5*d<=start)continue;
+    const j=slot(Math.max(zmin,Math.floor(z-d)));
     const mid=(1+u)*.5*nx, radius=.5*d/dx[j];
     const lo=clamp(Math.round(mid-radius),0,nx-1),hi=clamp(Math.round(mid+radius),lo+1,nx);
     const begin=cells.length;
@@ -42,8 +42,8 @@ export function createShedding(rocks,{nx,nz,dz,row:rowOf,station,depth},dx,psi){
     // Streamfunction for the alternating lee vortices, differentiated
     // in coordinates measured in diameters. The tilted phase travels
     // downstream, with the largest side-to-side motion behind the crown.
-    for(let r=row;r<Math.min(nz,row+1+5*d/dz);r++){
-      const zr=station(r), along=(zr-z)/d,midpoint=center(zr);
+    for(let q=Math.max(start,row);q<Math.min(end,row+1+5*d/dz);q++){
+      const r=slot(q),zr=q+.5, along=(zr-z)/d,midpoint=center(zr);
       if(along<0)continue;
       const offset=x+(midpoint+u*width(zr)-x)*smooth(0,1.55,along);
       const span=.51+.092*along;
@@ -62,26 +62,23 @@ export function createShedding(rocks,{nx,nz,dz,row:rowOf,station,depth},dx,psi){
         coefficients.push(xc*filter,xs*filter,zc*filter,zs*filter,variance);
       }
     }
-    if(cells.length>begin)obstacle.push({x,z,d,row,j,lo,hi,top,height,begin,end:cells.length});
+    if(cells.length>begin)obstacle.push({x,z,d,gain:flowGain(z),j,lo,hi,top,height,begin,end:cells.length});
   }
-  return makeOscillators(obstacle,Uint32Array.from(cells),Float32Array.from(coefficients),nx,size,dx,psi,depth);
+  return makeOscillators(obstacle,Uint32Array.from(cells),Float32Array.from(coefficients),nx,dx,psi,depth);
 }
-function makeOscillators(obs,idx,data,nx,size,dx,psi,depth){
-  const phase=new Float64Array(obs.length);
-  const X=new Float32Array(size),Z=new Float32Array(size),energy=new Float32Array(size);
-  function sample(dt,flow){
-    X.fill(0); Z.fill(0); energy.fill(0);
+function makeOscillators(obs,idx,data,nx,dx,psi,depth){
+  return function sample(time,flow,{X,Z,energy}){
     for(let n=0;n<obs.length;n++){
-      const {d,row,j,lo,hi,top,height,begin,end}=obs[n];
+      const {d,gain,j,lo,hi,top,height,begin,end}=obs[n];
       // Integrate the approaching discharge over a wetted strip one
       // diameter upstream. Nearby rocks change U.
       let h=0;
       for(let i=lo;i<hi;i++)h+=depth[j*nx+i];
-      const p=j*(nx+1),volume=60*flow*(psi[p+hi]-psi[p+lo]);
+      const p=j*(nx+1),volume=60*flow*gain*(psi[p+hi]-psi[p+lo]);
       const U=volume/(dx[j]*Math.max(.12*(hi-lo),h));
       const speed=13*Math.tanh(U/13);
-      // Integrate phase. A paused control edit must not jump clocks.
-      const angle=phase[n]=(phase[n]+tau*shedRate(speed,d)*dt)%tau;
+      // One clock keeps the wake in phase across page boundaries.
+      const angle=time*tau*shedRate(speed,d);
       const above=top,H=h/(hi-lo);
       const ratio=H/Math.max(.08,H+above);
       const wet=smooth(-.53,-.04,above/d)*smooth(0,.32,(height-above)/d);
@@ -99,6 +96,5 @@ function makeOscillators(obs,idx,data,nx,size,dx,psi,depth){
         energy[q]+=mean*data[o+4];
       }
     }
-  }
-  return {phase,X,Z,energy,sample};
+  };
 }

@@ -1,10 +1,9 @@
 import * as T from '../node_modules/three/build/three.module.js';
-import { center, level, width, clamp, smooth, rocks, ground, FINISH } from './world.js';
+import { center, level, width, clamp, smooth, river, ground } from './world.js';
 
 import { buildBoat } from './paddler.js';
 import { stepHull, sampleFlow, collide, waterState, contactState } from './paddling.js';
-// The run starts in the calm pool at the head of the course and ends at
-// the end of the reach, FINISH metres downstream.
+// Start in the calm pool at the head of the course.
 const origin=0;
 // A contact that cuts the hull's speed along its keel by more than this,
 // in m/s, throws the paddler out over the bow. Thigh braces hold through
@@ -63,14 +62,19 @@ const brace={x:.95,y:-.05,z:.1};
 // Rest across the deck, with the shaft centred on the pivot.
 const rest={x:.92,y:.3,z:.15};
 // The camera keeps clear of every boulder that stands above the water.
-const obstacles=rocks.filter(r=>r.y+r.ry>level(r.z)-.12).map(r=>{
-  const s=Math.sin(r.rot),c=Math.cos(r.rot);
-  return {
-    x:r.x,y:r.y,z:r.z,height:r.ry,
-    width:Math.hypot(r.rx*c,r.rz*s)*1.05+.45,
-    length:Math.hypot(r.rz*c,r.rx*s)*1.05+1.04
-  };
-});
+let obstacles=[],rockOrigin=Infinity;
+function followRocks(z){
+  if(Math.abs(z-rockOrigin)<24)return;
+  rockOrigin=z;
+  obstacles=river.rocksNear(z-48,z+48).filter(r=>r.y+r.ry>level(r.z)-.12).map(r=>{
+    const s=Math.sin(r.rot),c=Math.cos(r.rot);
+    return {
+      x:r.x,y:r.y,z:r.z,height:r.ry,
+      width:Math.hypot(r.rx*c,r.rz*s)*1.05+.45,
+      length:Math.hypot(r.rz*c,r.rx*s)*1.05+1.04
+    };
+  });
+}
 
 // Each axis keeps its velocity when the wave slope changes. Integrate
 // y'' + 2 d y' + w² (y - target) = 0 exactly for a target moving at constant
@@ -146,7 +150,7 @@ export function createGame(ctx,input) {
   // rider's seat point and its velocity, m and m/s.
   const swim={x:0,y:0,z:0,vx:0,vy:0,vz:0,afloat:false,since:0};
   const lateral=new T.Vector3(),pose=new T.Quaternion(),flowAt={};
-  // Run time, the outcome {outcome:'finish'|'swim'|'capsize',time} once decided, and
+  // Run time, the outcome {outcome:'swim'|'capsize',time} once decided, and
   // the last water entry of the swimmer.
   let clock,result,splash,ejected,capsized;
   let speed,impact;
@@ -212,6 +216,7 @@ export function createGame(ctx,input) {
     boat.add(rider);
     rider.position.set(0,0,0);rider.quaternion.identity();rider.scale.set(1,1,1);
     ejected=false;splash=result=null;clock=0;
+    sim.advance?.(origin);
     const x=center(origin)+(-1);
     sim.sample(x,origin,sample);
     Object.assign(body,{x,z:origin,vx:sample.vx,vz:sample.vz,turn:0,
@@ -527,6 +532,8 @@ export function createGame(ctx,input) {
   }
   function update(dt) {
     if(!api.active)return;
+    sim.advance?.(body.z);
+    followRocks(body.z);
     step(dt);
   }
   function step(dt){
@@ -615,8 +622,6 @@ export function createGame(ctx,input) {
         sim.disturb(x+(oldX-x)*f-trail*sx+edge*sz,z+(oldZ-z)*f-trail*sz-edge*sx,strength,footprint);
       }
     }
-    // A paddler still in the boat at the end of the reach has finished.
-    if(z>FINISH&&!result&&!ejected)result={outcome:'finish',time:clock};
     chase(dt);
     api.elapsed+=dt;
     if(!result)clock+=dt;
