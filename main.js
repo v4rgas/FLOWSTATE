@@ -80,8 +80,8 @@ async function start(){
   const time=t=>`${Math.floor(t/60)}:${(t%60).toFixed(1).padStart(4,'0')}`
   function report(){
     const {result,clock}=game
-    const text=!result?time(clock):result.outcome==='lake'?
-      `Lago en ${time(result.time)}. R para bajar de nuevo.`:
+    const text=!result?time(clock):result.outcome==='finish'?
+      `Fin del tramo en ${time(result.time)}. R para bajar de nuevo.`:
       result.outcome==='capsize'?'Volcaste. R para reintentar.':'Te caíste. R para reintentar.'
     if(status.textContent!==text)status.textContent=text
   }

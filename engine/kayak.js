@@ -1,11 +1,11 @@
 import * as T from '../node_modules/three/build/three.module.js';
-import { center, level, width, clamp, smooth, rocks, ground } from './world.js';
+import { center, level, width, clamp, smooth, rocks, ground, FINISH } from './world.js';
 
 import { buildBoat } from './paddler.js';
 import { stepHull, sampleFlow, collide, waterState, contactState } from './paddling.js';
-// The run starts below the plunge pool, where the current has settled,
-// and ends where the river opens into the lake.
-const origin=-6, lakeStart=166;
+// The run starts in the calm pool at the head of the course and ends at
+// the end of the reach, FINISH metres downstream.
+const origin=0;
 // A contact that cuts the hull's speed along its keel by more than this,
 // in m/s, throws the paddler out over the bow. Thigh braces hold through
 // glancing rubs, broadside pins and nudges; a head-on strike at about
@@ -130,7 +130,7 @@ export function createGame(ctx,input) {
   // rider's seat point and its velocity, m and m/s.
   const swim={x:0,y:0,z:0,vx:0,vy:0,vz:0,afloat:false,since:0};
   const lateral=new T.Vector3(),pose=new T.Quaternion(),flowAt={};
-  // Run time, the outcome {outcome:'lake'|'swim'|'capsize',time} once decided, and
+  // Run time, the outcome {outcome:'finish'|'swim'|'capsize',time} once decided, and
   // the last water entry of the swimmer.
   let clock,result,splash,ejected,capsized;
   let speed,impact;
@@ -167,7 +167,7 @@ export function createGame(ctx,input) {
     // Seconds since the start, frozen when the run ends.
     get clock(){return clock||0},
     get result(){return result||null},
-    length:2.76,beam:.684,blade:kayak.blade,active:false,lake:false,launch:false,
+    length:2.76,beam:.684,blade:kayak.blade,active:false,launch:false,
     floatPair:null,bowImpact:0,planingLift:0,
     // A handover can inherit almost a quarter turn of camera offset.
     // Ease this first return only. New pointer input still owns the hold.
@@ -182,7 +182,7 @@ export function createGame(ctx,input) {
   // Put the boat back at the head of the run, drifting with the current
   // and facing down the channel.
   function start(){
-    Object.assign(api,{active:true,lake:false,finished:false,elapsed:0});
+    Object.assign(api,{active:true,finished:false,elapsed:0});
     boat.add(rider);
     rider.position.set(0,0,0);rider.quaternion.identity();rider.scale.set(1,1,1);
     ejected=false;splash=result=null;clock=0;
@@ -497,7 +497,7 @@ export function createGame(ctx,input) {
     const hz=fine?32:5;
     const first=Math.floor(api.elapsed*hz+1e-9)+1,last=Math.floor((api.elapsed+dt)*hz+1e-9);
     if(dt && first<=last) {
-      // Across the wide lake the hydraulic cells span several metres.
+      // Across a wide pool the hydraulic cells span several metres.
       // Broaden the pulse to keep the crest sampled between cell centres.
       const footprint=Math.max(.8,.021*width(z));
       const trail=1.17;
@@ -512,12 +512,8 @@ export function createGame(ctx,input) {
         sim.disturb(x+(oldX-x)*f-trail*sx+edge*sz,z+(oldZ-z)*f-trail*sz-edge*sx,strength,footprint);
       }
     }
-    // The lake's renderers take over once the hull clears the delta, and
-    // a paddler still in the boat has finished the run.
-    if(z>lakeStart){
-      api.lake=true;
-      if(!result&&!ejected)result={outcome:'lake',time:clock};
-    }
+    // A paddler still in the boat at the end of the reach has finished.
+    if(z>FINISH&&!result&&!ejected)result={outcome:'finish',time:clock};
     chase(dt);
     api.elapsed+=dt;
     if(!result)clock+=dt;

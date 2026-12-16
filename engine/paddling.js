@@ -3,7 +3,7 @@
 // rotation.y: forward is (sin yaw, cos yaw) and port is (cos yaw, -sin yaw).
 // A point at offset (rx,rz) from the cockpit moves at turn*(rz,-rx), and a
 // force (fx,fz) there gives the torque rz*fx-rx*fz.
-import {center,width,level,depth,clamp,noise,rocks,TOE} from './world.js'
+import {center,width,level,depth,clamp,noise,rocks,ZMIN,ZMAX} from './world.js'
 
 const hull={
   weight:100*9.81, // boat and paddler, N. Gravity acts on the dry mass
@@ -204,10 +204,10 @@ for(const r of rocks){
   }
 }
 // Signed distance past the waterline, negative in open water. The
-// shallows inside it ground the hull through the bed load above. The
-// plunge pool's curtain and the far lake shore close both ends.
+// shallows inside it ground the hull through the bed load above. The ends
+// of the simulated reach close the course, 4 m inside each.
 function shore(x,z){
-  return Math.max(Math.abs(x-center(z))-width(z),TOE+4-z,z-250)
+  return Math.max(Math.abs(x-center(z))-width(z),ZMIN+4-z,z-ZMAX+4)
 }
 const hit={nx:0,nz:0,depth:0}
 // Contact between a hull circle and the waterline section of a boulder.

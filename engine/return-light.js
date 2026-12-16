@@ -1,12 +1,13 @@
 import * as T from '../node_modules/three/build/three.module.js';
-import {ZMIN,ZMAX,center,width,level,smooth} from './world.js';
+import {center,width,level,smooth} from './world.js';
 
 // A small world-to-river lookup for rays that land away from the receiver.
-// The third layer of the existing flow texture carries depth and flood rise.
-export function returnSections(){
-  const n=2*(ZMAX-ZMIN),data=new Uint16Array(n*4);
+// Two rows per metre over the flow texture's span, so one row coordinate
+// addresses both. The third flow layer carries the local depth.
+export function returnSections(span){
+  const n=Math.ceil(2*span.y),data=new Uint16Array(n*4);
   for(let i=0;i<n;i++){
-    const z=ZMIN+(i+.5)*.5;
+    const z=span.x+span.y*(i+.5)/n;
     data[4*i]=T.DataUtils.toHalfFloat(center(z));
     data[4*i+1]=T.DataUtils.toHalfFloat(width(z));
     data[4*i+2]=T.DataUtils.toHalfFloat(level(z));
@@ -32,7 +33,7 @@ export function coupleReturn(ctx,water){
   const maps=ctx.landscape?.maps;
   if(!maps?.sunlightDepth?.cloud||ctx.low||!water.windHeight.value)return;
   Object.assign(maps,{
-    lightReach:{value:returnSections()},lightFlow:water.channel,
+    lightReach:{value:returnSections(ctx.sim.grid.span.value)},lightSpan:ctx.sim.grid.span,lightFlow:water.channel,
     lightSurface:water.windMap,lightWind:{value:new T.Vector2(1,1)},
     lightDir:water.sunDir,sunWater:water.sunWater
   });
@@ -64,7 +65,7 @@ export const reflectedLightGLSL=/* glsl */`
   uniform mat4 directionalShadowMatrix[ NUM_DIR_LIGHT_SHADOWS ];
   uniform sampler2D lightSurface,lightReach;
   uniform highp sampler2DArray lightFlow;
-  uniform vec2 lightWind;
+  uniform vec2 lightWind,lightSpan;
   uniform vec3 lightDir;
   uniform vec4 sunWater;
 
@@ -96,7 +97,7 @@ export const reflectedLightGLSL=/* glsl */`
     float d2=dot(p-cameraPosition,p-cameraPosition);
     float facing=dot(wall,vec3(L.x,-L.y,L.z));
     if(!receiver||height<.015||height>1.86||facing<-.11||d2>1600.||sunWater.w<.01||
-       abs(p.z+36.)<4.||p.z< -190.||p.z>249.||pixel2>.104)return 0.;
+       pixel2>.104)return 0.;
 
     float slant=height/max(.105,L.y);
     // A finite angular spread subtends h/cos(theta)^2 along the
@@ -122,14 +123,15 @@ export const reflectedLightGLSL=/* glsl */`
     vec2 drift=2.*height*amplitude*reflectedTilt(longWave,r);
     q-=drift*inversesqrt(1.+6.25*dot(drift,drift));
 
-    float row=(q.y-(${ZMIN}.))/${ZMAX-ZMIN}.;
+    float row=(q.y-lightSpan.x)/lightSpan.y;
+    if(row<=0.||row>=1.)return 0.;
     vec4 section=textureLod(lightReach,vec2(.5,row),0.).rgba;
     float col=.5+.5*(q.x-section.x)/section.y;
     float bank=(1.-abs(2.*col-1.))*section.y;
     if(bank<=0.)return 0.;
-    vec4 lake=textureLod(lightFlow,vec3(col,row,2.),0.);
-    float h=p.y-section.z-lake.a;
-    float wet=smoothstep(.04,.26,lake.g)*(1.-smoothstep(.065,.47,lake.r));
+    vec4 load=textureLod(lightFlow,vec3(col,row,2.),0.);
+    float h=p.y-section.z;
+    float wet=smoothstep(.04,.26,load.g)*(1.-smoothstep(.065,.47,load.r));
     wet*=smoothstep(.0,.52,bank)*smoothstep(.015,.113,h)*(1.-smoothstep(1.08,1.86,h));
     wet*=1.-smoothstep(.034,.18,abs(section.w));
     if(wet<=.002)return 0.;

@@ -2,13 +2,11 @@ import {renderTarget,blitTerrain,drawTerrain,terrainMargin} from './targets.js';
 import {createCloudLight} from './cloud-light.js';
 import {airWaterSun,createSunDepth} from './sun.js';
 import {setSunDirection} from './solar.js';
-import {refractedSun} from './lake-optics.js';
 import {returnWind} from './return-light.js';
 import * as T from '../node_modules/three/build/three.module.js';
 import {createLens} from './lens.js';
 import {cameraSamples} from './aerial.js';
-import {clamp,level,LIP,TOE} from './world.js';
-import {surfaceLevel} from './river-level.js';
+import {clamp,level,ZMIN,ZMAX} from './world.js';
 
 import {atmosphere} from './sky.js';
 
@@ -26,7 +24,7 @@ export function reflectedCamera(camera, mirror, matrix, below, height, split) {
   matrix.set(.5,0,0,.5, 0,.5,0,.5, 0,0,.5,.5, 0,0,0,1)
         .multiply(mirror.projectionMatrix).multiply(mirror.matrixWorldInverse);
   // At the meniscus both sides of the interface are in frame. Preserve
-  // the sky and the lake bed together until the lens is clear.
+  // the sky and the river bed together until the lens is clear.
   if(split){
     mirror.projectionMatrixInverse.copy(mirror.projectionMatrix).invert();
     return;
@@ -41,9 +39,6 @@ export function reflectedCamera(camera, mirror, matrix, below, height, split) {
   clip.multiplyScalar(scale);
   e[2]=clip.x; e[6]=clip.y; e[10]=clip.z+1; e[14]=clip.w;
   mirror.projectionMatrixInverse.copy(mirror.projectionMatrix).invert();
-  // The new near plane keeps scale * (y - height + margin) >= 0
-  // in air. A steep upward look can reverse the retained half-space.
-  if(!below&&scale>0&&Number.isFinite(scale))return height-margin;
 }
 
 export function createStage(canvas,renderer) {
@@ -188,7 +183,7 @@ export function createStage(canvas,renderer) {
     camera.getWorldDirection(ahead).setY(0);
     if(ahead.lengthSq()<1e-6)ahead.set(0,0,1);
     ahead.normalize().multiplyScalar(shadowLead).add(camera.position);
-    const x=ahead.x,z=clamp(ahead.z,-160,265);
+    const x=ahead.x,z=clamp(ahead.z,ZMIN,ZMAX);
     if(!shadowCut&&Math.hypot(x-shadowX,z-shadowZ)<shadowStep)return;
     shadowX=x;shadowZ=z;
     // Three aims the shadow camera with lookAt and a +Y up vector.
@@ -211,13 +206,11 @@ export function createStage(canvas,renderer) {
   // interface at the eye.
   const view=new T.Vector3();
   function mirrorHeight(ctx){
-    const eye=camera.position,here=surfaceLevel(ctx.sim,eye.z);
+    const eye=camera.position,here=level(eye.z);
     if(ctx.submerged||ctx.waterline)return here;
     camera.getWorldDirection(view);
     const reach=view.y<-.01?clamp((eye.y-here)/-view.y,0,15):15;
-    // Never carry the plane across the falls.
-    const z=eye.z+view.z*reach;
-    return surfaceLevel(ctx.sim,eye.z>TOE?Math.max(TOE+1,z):Math.min(LIP-1,z));
+    return level(eye.z+view.z*reach);
   }
   function invalidate(shadows=false){dirty=true;if(shadows)shadowCut=true;}
   function draw(ctx,t) {
@@ -259,10 +252,6 @@ export function createStage(canvas,renderer) {
     sky.material.uniforms.haze.value=haze;
     if(landscape.maps?.lightWind)returnWind(landscape.maps.lightWind.value,params.wind??1,sunDir.y);
     airWaterSun(sunWater.value,sunDir.y,warm,storm,haze);
-    if(landscape.maps?.bedRay){
-      landscape.maps.bedTurbidity.value=1/(params.clarity??1);
-      refractedSun(landscape.maps.bedRay.value,sunDir);
-    }
     placeShadow();
     // Economy refreshes its stationary terrain cache less often.
     const cloudTime=low?.14*t:t;
@@ -282,17 +271,14 @@ export function createStage(canvas,renderer) {
     if(jittered&&!jitter)dirty=true;
     jittered=jitter;
     renderedPV.multiplyMatrices(projection,camera.matrixWorldInverse);
-    // Even when the bank camera stops, trout and grass still move under
-    // the surface. Refresh only when the habitat can be seen up close.
-    const nearby=low && ctx.aquatic.nearLake && params.view==='natural';
     // Economy's stationary mirror normally stays cached. Update it only
     // for visible steps in the wet surface response, including final dry.
     const rain=landscape.maps.rainState.value;
     const drying=low&&params.view==='natural'&&(
       Math.max(Math.abs(rain.z-lastFilm),Math.abs(rain.w-lastDamp))>.048||
       (rain.z+rain.w===0&&lastFilm+lastDamp>0));
-    const refresh = (ctx.submerged||ctx.waterline) ? 0 : low&&(ctx.sim.surging||drying&&!nearby) ? .132
-      : nearby ? (software?.24:.083) : params.view==='natural' ? (low?2.6:.063) : (low?.52:.075);
+    const refresh = (ctx.submerged||ctx.waterline) ? 0 : low&&drying ? .132
+      : params.view==='natural' ? (low?2.6:.063) : (low?.52:.075);
     // A stationary pursuit camera can reuse the scenery, including when
     // the first RAF timestamp predates startup. Always isolate the craft
     // pass from water that samples the very vessel target being written.
@@ -308,13 +294,13 @@ export function createStage(canvas,renderer) {
       // Projective coordinates continue to use the last mirror camera until
       // the next refresh. This makes an amortized update stable during a run.
       const wetLens=ctx.submerged||ctx.waterline;
-      // Total internal reflection includes the fish and moving plants.
-      // Reuse it briefly on Economy, never for the entire stationary dive.
+      // Reuse total internal reflection briefly on Economy, never for the
+      // entire stationary dive.
       const mirrorPeriod=low&&wetLens&&!moved?(software?6:4):
         moving?(software?6:2):scale<.93||underway?2:1;
       if(reflect && (resume || dirty || prevView!==params.view ||
-          ((moved||!low||ctx.sim.surging||drying||wetLens)&&frame-lastMirror>=mirrorPeriod))) {
-        const clipY=reflectedCamera(camera,mirror,reflection.matrix,ctx.submerged,mirrorHeight(ctx),ctx.waterline);
+          ((moved||!low||drying||wetLens)&&frame-lastMirror>=mirrorPeriod))) {
+        reflectedCamera(camera,mirror,reflection.matrix,ctx.submerged,mirrorHeight(ctx),ctx.waterline);
         // The oblique plane changes z but not xy. Reconstruct hit
         // distances from the complete projection used by the depth pass.
         reflection.fromTexture.set(.5,0,0,.5, 0,.5,0,.5, 0,0,.5,.5, 0,0,0,1)
@@ -322,7 +308,7 @@ export function createStage(canvas,renderer) {
         const reflectionPass=gpuProfile?.begin('mirror');
         renderer.setRenderTarget(reflection);
         renderer.clear();
-        ctx.aquatic.withMirror(clipY,drawMirror);
+        drawMirror();
         reflectionPass?.end();
         lastMirror=frame;
       }
@@ -334,9 +320,9 @@ export function createStage(canvas,renderer) {
       dirty=false;
     }
     landscape.group.visible=forest.group.visible=sky.visible=false;
-    // The hull mirror is a boat-only pass. Calm pools on the river show
-    // it as clearly as the lake does, and the mirror plane now sits at
-    // the water ahead of the eye, under the hull.
+    // The hull mirror is a boat-only pass. Calm pools show it clearly,
+    // and the mirror plane sits at the water ahead of the eye, under the
+    // hull.
     if(!low&&game.active&&(!ctx.submerged||ctx.waterline)&&params.view==='natural'){
       game.group.visible=true;
       const vesselPass=gpuProfile?.begin('vesselMirror');

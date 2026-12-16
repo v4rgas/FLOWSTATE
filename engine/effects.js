@@ -1,18 +1,16 @@
-import {bowFragment,createSprayBow} from './spray-bow.js'
-import {lakeSwellGLSL} from './lake-swell.js'
 import {wakeCoordGLSL} from './wake.js'
 import {gravityGLSL} from './breeze.js'
-import {shoalGLSL,windX,windZ} from './shoal.js'
+import {waveBands} from './spectrum.js'
 import * as THREE from '../node_modules/three/build/three.module.js'
 import {rollerGLSL} from './rollers.js'
-import { center, width, level, rapids, LIP, TOE, ZMIN, ZMAX, rocks, rand, clamp, smooth, noise } from './world.js'
-import { fallImpacts } from './falls.js'
-import {impactGLSL} from './impact.js'
+import { center, width, level, rapids, ZMIN, ZMAX, rocks, rand, clamp, smooth, noise } from './world.js'
 import {shoreGain} from './swash.js'
 import {makeSpindrift} from './spindrift.js'
 import {createChine,sprayArc} from './chine.js'
 
 const TAU = Math.PI * 2
+// Fine spray drifts down the heading of the longest wind band.
+const windX = Math.sin(waveBands[0].heading), windZ = Math.cos(waveBands[0].heading)
 
 // Match the bank taper in the surface vertex shader. The channel mapping
 // is fixed, so interpolate quarter-metre samples instead of rerunning the
@@ -27,7 +25,7 @@ function shoreline(x,z) {
   const i = Math.floor(q), k = i*2, t = q-i
   const mid = banks[k]+t*(banks[k+2]-banks[k])
   const half = banks[k+1]+t*(banks[k+3]-banks[k+1])
-  return shoreGain(x-mid,half,z)
+  return shoreGain(x-mid,half)
 }
 
 // Vapor density is baked once into an 8-bit mip chain. Two moving samples per
@@ -71,16 +69,15 @@ uniform vec3 sunDir;
   #endif
   // A small spray packet shares one visibility across its corners. Use
   // the existing filtered shadow depth, avoiding a second lighting pass.
-  float lightAt(vec3 p,float outsideMap) {
+  float lightAt(vec3 p) {
     #ifdef SPRAY_SHADOW
       vec4 q=sprayMatrix*vec4(p,1.);
       vec3 coord=q.xyz/q.w;
       if(all(greaterThan(coord,vec3(0.)))&&all(lessThan(coord,vec3(1.))))
         return texture(sprayDepth,coord-vec3(0.,0.,.00016));
     #endif
-    return outsideMap;
+    return 1.;
   }
-  float lightAt(vec3 p) { return lightAt(p,1.); }
 #endif
 varying vec2 st;
 varying vec2 intensity;
@@ -96,25 +93,18 @@ varying float backlight;
   varying vec2 optics;
 #endif
 #ifdef PLUME
-  uniform int bowCount;
   varying vec4 clipPos;
-  varying float poolClearance;
 #endif
 #if defined(STREAK) || defined(LEAF)
   attribute vec3 current; // local turbulence, speed, shoreline taper
   uniform sampler2D waveAtlas;
   ${rollerGLSL}
-  ${impactGLSL}
   uniform float windForce,headSea;
   ${gravityGLSL}
   uniform sampler2D wakeMap;
   ${wakeCoordGLSL}
   #ifdef SPECTRAL
     uniform sampler2D windHeight;
-    #ifdef SHOAL
-      ${shoalGLSL}
-      ${lakeSwellGLSL}
-    #endif
   #endif
 #endif
 void main(){
@@ -135,24 +125,13 @@ void main(){
     }
     // Shear the top toward the wind in world space. The trailing edge
     // lengthens when seen across the wind, and foreshortens downwind.
-    // The fall's drift has a fixed slope. Use its spare component for the
-    // coarse fraction. River spray still carries both wind components.
-    vec3 wind=vec3(direction.x,0.,shape.w<1. ? .27*direction.x : direction.z);
+    vec3 wind=vec3(direction.x,0.,direction.z);
     sunlight=0.;
     if(shape.w>=2.) sunlight=lightAt(origin);
-    else if(gl_InstanceID<bowCount && direction.z>0.){
-      // Bound the full sheared card before taking a shadow comparison.
-      vec3 v=origin-cameraPosition;
-      float d=length(v),r=.5*length(shape.xy)+length(wind);
-      if(abs(-dot(v,sunDir)-.772*d)<.042*d+1.82*r) sunlight=direction.z*lightAt(origin,0.);
-    }
     vec3 drift = mat3(viewMatrix) * wind;
     mvPosition.xy += position.xy * shape.xy;
     mvPosition.xyz += drift * position.y;
-    mvPosition.x += position.x * abs(drift.x) * (shape.w>=1. ? .18 : 1.);
-    // Let a low wisp thin into the pool before the water depth test clips
-    // its underside. The local grade below the falls is -0.006 m/m.
-    poolClearance = dot(viewMatrix[1].xyz,mvPosition.xyz)+cameraPosition.y+.006*origin.z-direction.y;
+    mvPosition.x += position.x * abs(drift.x) * .18;
     intensity.x *= smoothstep(.3, max(1.6,shape.x*.55), distanceFromEye);
   #elif defined(STREAK) || defined(LEAF)
     // Bend the filament around the local streamline and through the same
@@ -169,17 +148,9 @@ void main(){
     float ripple = texture2D(waveAtlas, q.xz*vec2(.053,.067)+tick*vec2(.013,-.087)).b;
     float energy = smoothstep(.17,.65,current.x)*smoothstep(.48,3.1,current.y)*(.43+.84*swell);
     float roll=energy>.0001?train(q.xz,swell).z*energy:0.;
-    q.y += current.z*((.038+.21*current.x)*(swell+ripple-1.) + roll + impactWave(q.xz,tick).z);
+    q.y += current.z*((.038+.21*current.x)*(swell+ripple-1.) + roll);
     #ifdef SPECTRAL
-      vec2 phasePoint=q.xz;
-      float crossing=0.,gain=1.;
-      #ifdef SHOAL
-        vec4 shoal=localShoal(q.xz);
-        phasePoint+=windBearing*shoal.x;
-        gain=shoal.w;
-        crossing=lakeHeight(q.xz);
-      #endif
-      q.y += (.88*texture2D(windHeight,phasePoint/26.4).r+crossing)*gain*current.z*windForce*(1.-.72*current.x);
+      q.y += .88*texture2D(windHeight,q.xz/26.4).r*current.z*windForce*(1.-.72*current.x);
     #else
       vec3 waveS,waveC;
       gravityWaves(q.xz,tick,headSea,waveS,waveC);
@@ -283,8 +254,6 @@ void main(){
   gl_Position = projectionMatrix * mvPosition;
   #ifdef PLUME
     clipPos = gl_Position;
-    // Interpolate the numerator, never the angle between opposite corners.
-    if(gl_InstanceID<bowCount) clipPos.z=-dot(mvPosition.xyz,mat3(viewMatrix)*sunDir);
   #endif
   #include <fog_vertex>
 }`
@@ -312,12 +281,10 @@ varying float backlight;
   varying vec2 optics;
 #endif
 #ifdef PLUME
-  ${bowFragment}
   uniform vec2 nearFar;
   uniform sampler2D depthTex;
   uniform float terrainScale;
   varying vec4 clipPos;
-  varying float poolClearance;
 #endif
 #if defined(STREAK) || defined(SHEET)
   uniform sampler2D waveAtlas;
@@ -329,33 +296,21 @@ void main(){
   float r = max(0., 1. - dot(p,p));
   vec3 col;
   #ifdef PLUME
+    // Seeds in [1,2) mark the skirt beside a rock, [2,3) fine spray.
     bool fine = seed >= 2.;
-    bool shattered = seed >= 1.;
     seed = fract(seed);
     vec2 advect = vec2(seed*3.31 + tick*.013, seed*.75 - tick*.049);
     float cloud = texture2D(density, st*vec2(.79,.5)+advect).r;
-    vec2 detail = shattered ? vec2(3.72,2.26) : vec2(1.9,1.31);
-    float grain = texture2D(density, st*detail-advect*.68 + vec2(cloud*.22,0.)).r;
-    float vapor = smoothstep(.32,.75,cloud*.67 + grain*.33 - (1.-r)*.11);
-    if (shattered) vapor = smoothstep(.435,.687,.38*cloud+.62*grain-.09*(1.-r));
+    float grain = texture2D(density, st*vec2(3.72,2.26)-advect*.68 + vec2(cloud*.22,0.)).r;
+    float vapor = smoothstep(.435,.687,.38*cloud+.62*grain-.09*(1.-r));
     opacity *= smoothstep(0.,.85,r)*vapor;
-    // Soft contact with the opaque terrain, notably plunge-pool boulders.
+    // Soft contact with the opaque terrain and boulders.
     vec2 projected=clipPos.xy/clipPos.w*.5+.5;
     projected.y=1.+(projected.y-1.)*terrainScale;
     float d = texture2D(depthTex,projected).r;
     float bed = nearFar.x*nearFar.y / (nearFar.y - d*(nearFar.y-nearFar.x));
-    opacity *= smoothstep(.0,shattered ? .14 : .71,bed - clipPos.w);
-    if (!shattered) opacity *= smoothstep(-.028,.33,poolClearance);
-    float scatter = clamp(.12+cloud*.41+p.y*.13+backlight*.19+.18*(1.-vapor),0.,1.);
-    col = mix(vec3(.24,.335,.40),vec3(1.28,1.32,1.38),scatter);
-    if (shattered) col = mix(vec3(.41,.53,.61),vec3(1.48,1.59,1.65),.31*backlight+.68*grain);
-    if(bowCount>0 && !shattered && sunlight>0. && opacity>0.){
-      // Invert the jittered lens at this fragment. The eye ray is the same
-      // through every layer, even as wind shears a packet across the view.
-      vec2 xy=(clipPos.xy+clipPos.w*bowLens.zw)*bowLens.xy;
-      float mu=clipPos.z*inversesqrt(dot(xy,xy)+clipPos.w*clipPos.w);
-      col+=sunlight*primaryBow(mu,scatter);
-    }
+    opacity *= smoothstep(.0,.14,bed - clipPos.w);
+    col = mix(vec3(.41,.53,.61),vec3(1.48,1.59,1.65),.31*backlight+.68*grain);
     if (fine) {
       // Unresolved drops scatter a narrow lobe into the light. Normal
       // alpha blending lets a shadowed tuft darken the white foam.
@@ -483,7 +438,7 @@ void main(){
   #include <fog_fragment>
 }`
 
-function particles(group, uniforms, kind, count, order, bow) {
+function particles(group, uniforms, kind, count, order) {
   const quad = new THREE.InstancedBufferGeometry()
   const leaf = kind === 'LEAF', streak = kind === 'STREAK' || leaf, stride = streak ? 13 : 10
   const rows = leaf ? 10 : streak || kind==='SHEET' ? 4 : 1, pos = [], uv = [], index = []
@@ -497,17 +452,6 @@ function particles(group, uniforms, kind, count, order, bow) {
       uv.push(u,v)
       if (j<rows && k<columns-1) index.push(i,i+1,i+columns+1,i+columns+1,i+columns,i)
     }
-  }
-  if(kind === 'PLUME') {
-    // Opacity is zero outside the unit circle in 2*uv-1. Cut the
-    // four empty corners, padding the tangent by about .001 UV.
-    // Shear, eye depth and clearance are affine across each card.
-    const e=.208
-    for(const [x,y] of [[-.5,-e],[-e,-.5],[e,-.5],[.5,-e],[.5,e],[e,.5],[-e,.5],[-.5,e]]) {
-      pos.push(x,y,0)
-      uv.push(x+.5,y+.5)
-    }
-    index.push(4,5,6, 4,6,11, 11,6,7, 11,7,10, 10,7,8, 10,8,9)
   }
   quad.setIndex(index)
   quad.setAttribute('position', new THREE.Float32BufferAttribute(pos,3))
@@ -523,7 +467,7 @@ function particles(group, uniforms, kind, count, order, bow) {
   const material = new THREE.ShaderMaterial({
     vertexShader: particleVertex,
     fragmentShader: particleFragment,
-    defines: { [kind]: 1, SPRAY_SHADOW: !!uniforms.sprayMatrix, SPECTRAL: !!uniforms.windHeight.value, SHOAL: !!uniforms.shoalMap.value },
+    defines: { [kind]: 1, SPRAY_SHADOW: !!uniforms.sprayMatrix, SPECTRAL: !!uniforms.windHeight.value },
     uniforms, fog: true, transparent: true, depthWrite: false,
     // Keep the underlying water face ID in alpha for split shots.
     blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -532,17 +476,6 @@ function particles(group, uniforms, kind, count, order, bow) {
     forceSinglePass: true
   })
   const mesh = new THREE.Mesh(quad, material)
-  if(kind === 'PLUME') {
-    // For small puffs the two original triangles are cheaper. Switch
-    // when a two-metre billow at the main impact spans about 42 pixels.
-    quad.setDrawRange(0,6)
-    mesh.onBeforeRender = (renderer, _scene, camera) => {
-      bow.prepare(camera)
-      const reach = renderer.domElement.height * camera.projectionMatrix.elements[5] / 42
-      const trim = camera.position.distanceToSquared(fallImpacts[0]) < reach*reach
-      quad.setDrawRange(trim ? 6 : 0,trim ? 18 : 6)
-    }
-  }
   mesh.name = kind
   mesh.renderOrder = order
   mesh.frustumCulled = false
@@ -590,12 +523,15 @@ function raptors(group) {
     group.add(body)
     birds.push({body, pos})
   }
-  return time => {
+  // The thermal rides 70 m ahead of the eye so the pair stays overhead
+  // along the whole descent.
+  return (time, eyeZ) => {
+    const z0 = clamp(eyeZ+70, ZMIN, ZMAX), x0 = center(z0), y0 = level(z0)
     for (let i = 0; i < birds.length; i++) {
       const {body, pos} = birds[i]
       const a = time * (.14 + .031 * i) + i * .49
       const r = 42 - i*9
-      body.position.set(-2+r*Math.sin(a), 32 - 4*i + 3.1*Math.cos(.59*a), -83+r*Math.cos(a))
+      body.position.set(x0+r*Math.sin(a), y0+32 - 4*i + 3.1*Math.cos(.59*a), z0+r*Math.cos(a))
       body.rotation.set(.035 * Math.cos(a), a + Math.PI*.5, .28 * Math.cos(a * .82), 'YXZ')
       const burst = smooth(.65, .98, Math.sin(.63*time+3.42*i))
       for (const j of [5,8]) {
@@ -615,16 +551,12 @@ export function createEffects(ctx) {
   scene.add(group)
   const spindrift=makeSpindrift(ctx,group)
   const random = rand(7223267)
-  const sun=scene.children.find(obj=>obj.isDirectionalLight&&obj.castShadow)
-  const shadow=sun?.shadow
-  const bow=createSprayBow(ctx,sun)
+  const shadow=scene.children.find(obj=>obj.isDirectionalLight&&obj.castShadow)?.shadow
   const uniforms = {
     ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
-    ...bow.uniforms,
     tick: { value: 0 },
     eyeSpeed: { value: new THREE.Vector3() },
     sprayLight: { value: new THREE.Vector3(1,1,1) },
-    ...ctx.water?.lake?.uniforms,
     wavePackets: ctx.water?.packetUniform,
     discharge: ctx.water?.discharge ?? {value:1},
     wakeMap: ctx.water?.wakeMap,
@@ -636,7 +568,6 @@ export function createEffects(ctx) {
     windForce: { value:1 },
     waveAtlas: { value: ctx.water?.atlas },
     windHeight: { value: ctx.water?.wind?.height },
-    shoalMap: { value: ctx.water?.shoal?.atlas },
     headSea: ctx.water?.headSea ?? {value:1},
     nearFar: { value: new THREE.Vector2(camera.near, camera.far) },
     density: { value: densityTexture() },
@@ -647,20 +578,19 @@ export function createEffects(ctx) {
     uniforms.sprayMatrix={value:shadow.matrix}
     uniforms.sprayDepth=ctx.sunDepth
   }
-  const nMist = low ? 152 : 265
   const chineSpray=createChine(ctx,group,uniforms.density)
-  const nBank = low ? 294 : 562, nBasin = low ? 128 : 284, nHull = low ? 16 : 28
+  const nBank = low ? 294 : 562, nHull = low ? 16 : 28
   const nFoam = low ? 724 : 1520, nLeaves = low ? 32 : 55
   const nPaddle = 48, nWake = low ? 53 : 84
   // Both craft share these draw buffers. The larger surface area of the
-  // runabout needs a higher emission rate only while it is on the lake.
+  // runabout needs a higher emission rate while it planes.
   const nMotor = low ? 56 : 96, nMotorWake = low ? 110 : 172
   // Collision and swimmer splashes take the last fan slots.
   const nSplash = low ? 24 : 40
-  const nFans = nBank+nBasin+nMotor+nSplash, nBeads = 9
-  // One additional fine wisp for alternating impact slots. Spills use
-  // their original slot because they have no rock-skirt particle.
-  const mist = particles(group, uniforms, 'PLUME', nMist+nBank+(nBank>>1)+nSplash, 13, bow)
+  const nFans = nBank+nMotor+nSplash, nBeads = 9
+  // One rock skirt per fan plus a fine wisp for alternating slots. Spills
+  // use their original slot because they have no rock-skirt particle.
+  const mist = particles(group, uniforms, 'PLUME', nBank+(nBank>>1)+nSplash, 13)
   const flecks=low?1:3
   const capacity = nFans*nBeads+nPaddle+nBank*flecks
   const drops = particles(group, uniforms, 'DROP', capacity, 14)
@@ -688,18 +618,12 @@ export function createEffects(ctx) {
   const crestAt = ctx.water?.crestAt ?? (()=>0)
   const surfaceAt = ctx.water?.surfaceAt ?? crestAt
 
-  // Hydraulic waves are relative to the local stage. The latter is
-  // interpolated between ticks for rendering, including at the bore front.
-  let surging=false, footShift=0, takeoff
-  const stage = z => sim.stage?.(z) ?? sim.rise?.(z) ?? 0
-  const grade = z => stage(z+.5)-stage(z-.5)
-
   // Sample the rotated ellipsoid's waterline, including its surface normal.
   // The upstream face sheds spray and both shoulders feed the wake.
   const sites = [], breaking = [], lee = []
   for (const r of rocks) {
-    if (r.z < -158 || r.z > 152 || r.rx < .38 || r.y + r.ry < level(r.z) - .05) continue
-    if (Math.abs(r.x - center(r.z)) > width(r.z) * .98 || (r.z > LIP - 1 && r.z < TOE)) continue
+    if (r.rx < .38 || r.y + r.ry < level(r.z) - .05) continue
+    if (Math.abs(r.x - center(r.z)) > width(r.z) * .98) continue
     const s = Math.sin(r.rot), c = Math.cos(r.rot)
     const section = Math.sqrt(1 - Math.min(.85, ((level(r.z)-r.y)/r.ry)**2))
     for (let i = -5; i <= 5; i++) {
@@ -712,8 +636,6 @@ export function createEffects(ctx) {
         const site = { x, z, ux:(c*a/r.rx+s*b/r.rz)/len, uz:(c*b/r.rz-s*a/r.rx)/len }
         sites.push(site)
         if (rapids(z)>.21) {
-          site.rock=r
-          site.section=section
           sim.sample(x+site.ux*.17,z+site.uz*.17,sample)
           const weight = smooth(.03,.3,sample.depth)*smooth(.55,4.2,Math.hypot(sample.vx,sample.vz))
           // Keep a small chance of spray even at a low-flow site so rising
@@ -721,7 +643,7 @@ export function createEffects(ctx) {
           const count = 1 + Math.round(weight*Math.min(5,r.rx*4)*(Math.abs(i)>=3?1.8:1))
           for (let j=0; j<count; j++) breaking.push(site)
         }
-        if (Math.abs(i) === 4 && (r.z > TOE+.3 || r.z < LIP-6)) {
+        if (Math.abs(i) === 4) {
           const tailZ = z + r.rz*.36
           if (Math.abs(x-center(tailZ)) < width(tailZ)*.94) {
             const source = {x,z:tailZ,ux,scale:Math.min(r.rx,1.6)}
@@ -751,107 +673,10 @@ export function createEffects(ctx) {
       age:0, life:0, x:0, y:0, z:0, vx:0, vy:0, vz:0, size:0, alpha:0, seed:0, spin:0, phase:0, curl:0
     }))
   }
-  const vapor = pool(nMist), fans = pool(nFans), flakes = pool(nFoam)
+  const fans = pool(nFans), flakes = pool(nFoam)
   const bladeSpray = pool(nPaddle), raft = pool(nMotorWake), litter = pool(nLeaves)
   for(let i=0;i<nFans;i++)fans[i].wind=0
   for(const p of raft){p.driftX=0;p.driftZ=0}
-  const impacts = [], toes = []
-  for (const hit of fallImpacts) {
-    const ledge = hit.y>2
-    // The two right-hand branches hit shallower shelves, ejecting a
-    // larger proportion of their flow than the deep central plunge pool.
-    const aeration = ledge ? 3 : hit.x>3 ? 10.5 : hit.x>0 ? 6 : hit===fallImpacts[1] ? 6.4 : 3.6
-    const weight = Math.ceil(hit.strength*hit.rx*aeration)
-    for (let i=0;i<weight;i++) {
-      impacts.push(hit)
-      if (!ledge) toes.push(hit)
-    }
-  }
-
-  // The fall has separate impact zones, including one partway up the face.
-  // A short ballistic burst feeds a veil of small drops. Air drag rapidly
-  // removes the latter's launch momentum, then a common gust carries it.
-  function plumes(dt, time, flow, init) {
-    let n = 0
-    const wind = (params.wind ?? 1) * (.91+.64*noise(.51,time*.46))
-    for (let i = 0; i < nMist; i++) {
-      const p = vapor[i], spray = i<nMist*.56, skim = i>nMist*.84
-      p.age += dt
-      if (p.age >= p.life) {
-        const hit = impacts[(random()*impacts.length)|0]
-        const ledge = hit.y>2, scale = .52+.48*hit.strength
-        p.life = ledge ? .49+.5*random() : spray ? .68+random()*.62 :
-          skim ? 1.5+random()*1.7 : 1.94+random()*2.42
-        p.age = init ? random()*p.life : random()*dt
-        const dx = random()*2-1
-        p.x = hit.x + dx*hit.rx*(ledge ? .65 : 1)
-        p.z = hit.z + hit.rz*((ledge ? .54 : .17)+random()*.86)*Math.sqrt(1-dx*dx)
-        if (surging && !ledge) p.z+=footShift
-        p.y = hit.y + .055
-        p.vx = (dx*2.55 + (random()-.5)*1.92)*scale*(ledge?.51:1)
-        p.vz = (ledge ? 1.82 : skim ? 6.76 : 3.45)*(.46+.96*random())*scale
-        p.vy = (ledge ? 2.93 : skim ? .63 : spray ? 4.22 : 2.47)*(.56+random())*scale
-        p.seed = random()
-        p.phase = random()*TAU
-        p.spin = (random()-.5)*1.6
-        p.size = (ledge ? 1.74 : spray ? 1.63 : skim ? 3.7 : 3.48)*(.53+.96*random())*scale
-        p.alpha = (ledge ? .385 : spray ? .48 : skim ? .07 : .164)*(.69+random()*.48)*(low ? 1.5 : 1)
-        if (hit.strength>.8) {
-          // Consecutive impact packets lift different parts of the curtain.
-          // This avoids a level wall of white across the whole plunge.
-          const packet = noise(.68*p.x,.95*time)
-          p.vy *= .94+.27*packet+.12*dx
-          p.alpha *= (spray ? .53 : .75)*(1+.26*packet)
-        }
-        // Both contacts on the western chute turn the spray away from
-        // the cliff. Tight spray at the shelf leaves the stream visible.
-        p.curl = skim && !ledge ? .085+.23*p.seed : 0
-        if (hit===fallImpacts[5]) {
-          p.vx = .74+.48*p.vx
-          p.vz += .74
-          p.vy *= .73
-          p.size *= .71
-        } else if (hit===fallImpacts[1]) {
-          p.curl *= .42
-          p.vx = 1.46+.53*p.vx
-          p.vz *= 1.14
-          p.vy *= .91
-          p.size *= .75
-          p.life *= .87
-        } else if (hit===fallImpacts[4]) {
-          p.vx = .67*p.vx-.87
-          p.vz += .42-.66*dx
-          p.z -= .64*dx
-        }
-      }
-      const t = p.age / p.life
-      const airTime = p.age/(1 + p.age*(spray ? .97 : .65))
-      const gust = noise(p.x*.16-.26*time,.47*time-.13*p.z)
-      const shear = (wind + .76*gust)*(p.age-airTime)
-      const angle = (skim ? 4.4+1.7*p.spin : 3.92)*t + .41*p.seed
-      const x = p.x + p.vx*airTime + shear - p.curl*Math.sin(angle)
-      const y = p.y + p.vy*airTime*Math.min(1.25,flow) - (spray ? .84 : skim ? .086 : .26)*p.age
-          + (.065+.14*t)*Math.sin(p.phase + p.spin*p.age) + .57*p.curl*(1-Math.cos(angle))
-      const z = p.z + p.vz*airTime + .51*shear
-      const rise = surging && p.y<2 ? stage(z) : 0
-      if (!visible(x,y+rise,z,220)) continue
-      const w = p.size * (.65 + t*(skim ? 1.12 : 1.41))
-      const h = w*(p.y>2 ? .88 : skim ? .28 : spray ? .98 : .53)
-      const tilt = h*(p.spin*.32+.17*wind+.41*gust-.71*p.curl*Math.cos(angle))
-      const dissolve = smooth(.02,.18,t)*(1-smooth(.21,1,t))
-      const alpha = p.alpha*dissolve*flow*(.97+.37*gust)
-      if (alpha>.006) {
-        // Short ballistic packets carry coarse drops throughout. In the
-        // longer-lived mist they settle through one packet height. The
-        // slip fit follows a 1.5 mm drop with quadratic drag to 1.2 s.
-        const a=p.age*p.age
-        const coarse=spray||p.y>2 ? 1 : 1-smooth(.5*h,h,4.905*a/(1+.35*a))
-        mist.put(n++,x,y+rise,z,tilt,rise,coarse,w,h,alpha,p.seed)
-      }
-    }
-    bow.packets=n
-    return n
-  }
 
   // Release a brief, torn sheet at each collision. The water slides along
   // the boulder and a fraction of the incident momentum redirects upward.
@@ -875,7 +700,7 @@ export function createEffects(ctx) {
   // whether a roller is there, so every rapid sheds spills.
   function spill(p,dt,init) {
     const z=eye.z-6+52*spillRng()
-    if (z<TOE+2 || z>150) return false
+    if (z<ZMIN || z>ZMAX) return false
     const x=center(z)+(spillRng()-.5)*1.52*width(z)
     if (!visible(x,level(z),z,46)) return false
     sampleSurface(x,z)
@@ -903,85 +728,40 @@ export function createEffects(ctx) {
     p.age=spillRng()*(init?p.life:dt)
     return true
   }
-  function launch(p,basin,flow,dt,init) {
+  function launch(p,dt,init) {
     p.seed = sprayRng()
     p.phase = ((sprayRng()*64)|0)*nBeads
-    if (basin) {
-      const hit = impacts[(sprayRng()*impacts.length)|0]
-      const dx = 2*sprayRng()-1, scale=.62+.38*hit.strength
-      p.x = hit.x + hit.rx*dx*(hit.y>2 ? .67 : 1)
-      p.z = hit.z + hit.rz*((hit.y>2 ? .64 : .26)+.77*sprayRng())*Math.sqrt(1-dx*dx)
-      if (surging && hit.y<2) p.z+=footShift
-      p.y = hit.y
-      p.vx = (dx*2.46 + 2.9*(sprayRng()-.5))*scale
-      p.vz = (1.25+3.3*sprayRng())*scale
-      p.vy = (1.75+4.25*sprayRng()**1.48)*scale*Math.min(1.18,flow)*(hit.y>2?.78:1)
-      p.alpha = (.51+.39*p.seed)*scale
-      // The two outside jets turn back into the channel on impact.
-      if (hit===fallImpacts[5] || hit===fallImpacts[1]) {
-        p.vx = .47*p.vx+(hit.y>2 ? 1.12 : 1.65)
-        p.vz *= 1.08
-        p.vy *= hit.y>2 ? .62 : .93
-      } else if (hit.y<2 && hit.x>0) {
-        if (hit===fallImpacts[4]) p.z -= .64*dx
-        p.vx -= hit.x>3 ? 1.19 : .74
-        p.vz *= 1.19
-        p.vy *= 1.12
-        p.alpha *= 1.17
-      }
-    } else {
-      const site = nearby(breaking, low ? 46 : 63, sprayRng)
-      if (!site) {
-        // No rapid in range. Retry after a short, staggered wait.
-        p.alpha = 0
-        p.life = .2
-        p.age = sprayRng()*p.life
-        return
-      }
-      const { ux, uz } = site
-      const offset = .067+sprayRng()*.38, tangent = .46*(sprayRng()-.5)
-      p.x = site.x+ux*offset-uz*tangent
-      p.z = site.z+uz*offset+ux*tangent
-      let cover=0
-      if (surging) {
-        // The wetted outline retreats toward the crown of a rounded
-        // boulder. A drowned boulder sheds a boil rather than a tall fan.
-        const r=site.rock, lift=stage(r.z)
-        if (lift>0) {
-          const dy=level(r.z)+lift-r.y
-          const section=Math.sqrt(Math.max(.04,1-(dy/r.ry)**2))
-          const change=section/site.section-1
-          p.x+=(site.x-r.x)*change
-          p.z+=(site.z-r.z)*change
-          cover=smooth(.05,.53,dy-r.ry)
-        }
-      }
-      sampleSurface(p.x,p.z)
-      const speed = Math.hypot(sample.vx,sample.vz)
-      const along = -uz*sample.vx+ux*sample.vz
-      const impact = Math.max(0,-ux*sample.vx-uz*sample.vz)
-      const stress = smooth(.025,.33,sample.depth)*smooth(1.47,4.8,speed)
-        * smooth(.23,.79,sample.foam+.29*sample.turbulence)
-      const taper = shoreline(p.x,p.z)
-      const lift = crestAt(p.x,p.z,sample,0,taper)
-      // The spray fan takes a quarter second or less to tear away.
-      // Predict its root velocity from the same sample at takeoff.
-      p.rootRate = !init && stress>.04 ? 4*(crestAt(p.x,p.z,sample,.25,taper)-lift) : 0
-      p.skim = 1-impact/Math.max(1,speed)
-      const breaker = smooth(-.091,.102,lift)
-      p.y = level(p.z)+sample.wave+lift+.012
-      const deflect = Math.min(2.3,.16+.29*impact+.25*p.seed)
-      p.vx = ux*deflect - uz*along*.61
-      p.vz = uz*deflect + ux*along*.61 + sample.vz*.16
-      p.vy = Math.min(4.1,(.68+.28*speed+.22*impact)*(.48+.42*sprayRng()+.52*breaker))
-      p.alpha = stress*(.39+.61*breaker)*(.89+.11*p.seed)
-      if (surging) {
-        const excess=sample.extra ?? sim.extra?.(p.z) ?? 0
-        const pulse=smooth(0,1.6,excess/Math.max(12,60*params.flow))
-        p.vy*=(1+.23*pulse)*(1-.43*cover)
-        p.alpha=Math.min(1,p.alpha*(1+.42*pulse)*(1-.72*cover))
-      }
+    const site = nearby(breaking, low ? 46 : 63, sprayRng)
+    if (!site) {
+      // No rapid in range. Retry after a short, staggered wait.
+      p.alpha = 0
+      p.life = .2
+      p.age = sprayRng()*p.life
+      return
     }
+    const { ux, uz } = site
+    const offset = .067+sprayRng()*.38, tangent = .46*(sprayRng()-.5)
+    p.x = site.x+ux*offset-uz*tangent
+    p.z = site.z+uz*offset+ux*tangent
+    sampleSurface(p.x,p.z)
+    const speed = Math.hypot(sample.vx,sample.vz)
+    const along = -uz*sample.vx+ux*sample.vz
+    const impact = Math.max(0,-ux*sample.vx-uz*sample.vz)
+    const stress = smooth(.025,.33,sample.depth)*smooth(1.47,4.8,speed)
+      * smooth(.23,.79,sample.foam+.29*sample.turbulence)
+    const taper = shoreline(p.x,p.z)
+    const lift = crestAt(p.x,p.z,sample,0,taper)
+    // The spray fan takes a quarter second or less to tear away.
+    // Predict its root velocity from the same sample at takeoff.
+    p.rootRate = !init && stress>.04 ? 4*(crestAt(p.x,p.z,sample,.25,taper)-lift) : 0
+    p.skim = 1-impact/Math.max(1,speed)
+    const breaker = smooth(-.091,.102,lift)
+    p.y = level(p.z)+sample.wave+lift+.012
+    const deflect = Math.min(2.3,.16+.29*impact+.25*p.seed)
+    p.vx = ux*deflect - uz*along*.61
+    p.vz = uz*deflect + ux*along*.61 + sample.vz*.16
+    p.vy = Math.min(4.1,(.68+.28*speed+.22*impact)*(.48+.42*sprayRng()+.52*breaker))
+    p.alpha = stress*(.39+.61*breaker)*(.89+.11*p.seed)
     p.life = .041+p.vy*.239
     p.age = init ? sprayRng()*p.life : sprayRng()*dt
     p.size = .19+.39*sprayRng()
@@ -1090,11 +870,11 @@ export function createEffects(ctx) {
     const heave = surfaceAt(p.x,p.z,sample)
     p.y = level(p.z)+sample.wave+heave
     let impact = (along>0 ? 1 : .67)*power, entry = 0
-    if (along>0 && !ctx.game.lake) {
+    if (along>0) {
       // The bow can bridge a trough while the paddler is still moving
       // quickly. Gate spray by the keel at the actual emission point.
       const draft = .151-.025*along-.085*along*along
-      const gap = position.y-rotation.x*along-draft-p.y-(surging?stage(p.z):0)
+      const gap = position.y-rotation.x*along-draft-p.y
       const touch = 1-smooth(.012,.088,gap)
       entry = (ctx.game.bowImpact??0)*touch*smooth(.35,.76,along)
       impact = Math.max(impact*touch,.88*entry)
@@ -1123,7 +903,7 @@ export function createEffects(ctx) {
     if (sample.depth<.03) return
     const y = level(z)+sample.wave+surfaceAt(x,z,sample)
     for (let k=0;k<count;k++) {
-      const i = nBank+nBasin+nMotor+splashCursor
+      const i = nBank+nMotor+splashCursor
       splashCursor = (splashCursor+1)%nSplash
       const p = fans[i], a = TAU*(k+splashRng())/count, jet = k===0
       const out = (jet ? .2 : 1+2.2*splashRng())*s
@@ -1142,7 +922,6 @@ export function createEffects(ctx) {
       p.rootRate = 0
       p.skim = .25
       p.spill = false
-      if (surging) takeoff[i] = stage(z)
     }
     // The next expiring foam flecks settle on the broken water.
     foamSplash.x = x
@@ -1176,17 +955,17 @@ export function createEffects(ctx) {
   }
 
   const arc={drift:0,height:0,speed:0,vy:0}
-  function droplets(dt, flow, init, plumeCount) {
-    let n = 0, m = 0
+  function droplets(dt, init) {
+    let n = 0, m = 0, plumeCount = 0
     const game = ctx.game
     const fresh = lastElapsed<0 || game?.elapsed<lastElapsed || game?.boat!==lastHull
     const motor = game?.active && game.launch
     if (motor) readDrive(game,dt,fresh)
     const wind=1.87*(params.wind??1)*(1-2*uniforms.headSea.value)
     const craft = game?.active && game.boat ? motor ? nMotor : nHull : 0
-    const first = nBank+nBasin, bursts = first+nMotor
+    const first = nBank, bursts = first+nMotor
     for (let i=0; i<nFans; i++) {
-      const p = fans[i], splash = i>=bursts, hull = i>=first && !splash, basin = i>=nBank && i<first
+      const p = fans[i], splash = i>=bursts, hull = i>=first && !splash
       if (hull && i-first>=craft) { i = bursts-1; continue }
       if (i<nBank && !breaking.length) continue
       p.age += dt
@@ -1195,24 +974,21 @@ export function createEffects(ctx) {
         if (splash) { p.alpha = 0; p.life = Infinity }
         else if (hull) hullSpray(p,dt,i-first,fresh)
         else {
-          p.spill = !basin && i%3===1 && spill(p,dt,init)
-          if (!p.spill) launch(p,basin,flow,dt,init)
+          p.spill = i%3===1 && spill(p,dt,init)
+          if (!p.spill) launch(p,dt,init)
           // A gust affects new packets without shifting airborne ones.
-          if (i<nBank) p.wind=wind
+          p.wind=wind
         }
-        if (surging) takeoff[i]=basin && p.y>2 ? 0 : stage(p.z)
       }
-      const range = basin ? (low ? 74 : 96) : low ? 46 : 63
+      const range = low ? 46 : 63
       if (p.alpha<.045 || !visible(p.x,p.y,p.z,range)) continue
       const t = p.age/p.life
-      // The attached sheet stays rooted in the water. Detached beads
-      // conserve their launch elevation even as the surface recedes.
-      const launchY=surging ? p.y+takeoff[i] : p.y
+      const launchY=p.y
       // A splash tears like a sheet off granite, without a rising root.
       const rock = i<nBank && !p.spill || splash
       const rise = rock ? p.rootRate : 0
       const moved = rise*Math.min(.25,p.age)
-      const rootY=(surging && !(basin && p.y>2) ? p.y+stage(p.z) : p.y)+moved
+      const rootY=p.y+moved
       const opacity = hull ? p.alpha : Math.min(1,1.24*p.alpha)
       // Break a rock sheet up before the tip can stretch into a rigid
       // strip across the bank. The faster drops keep travelling.
@@ -1230,7 +1006,7 @@ export function createEffects(ctx) {
         }
         // Shift the foot without moving the leading parcel off its arc.
         sheets.put(m++,p.x,rootY,p.z,p.vx,p.vy-rise,p.vz,
-          width,p.age,opacity*fade,hull ? p.seed : (basin?1:2)+p.seed)
+          width,p.age,opacity*fade,hull ? p.seed : 2+p.seed)
       }
       // A broken veil of much smaller secondary droplets stays attached
       // to the root of a fast spray fan instead of rising like smoke.
@@ -1347,7 +1123,7 @@ export function createEffects(ctx) {
       if (blade) contact.copy(blade)
       else contact.set(.89*side,0,.39+.24*side*Math.cos(phase)).applyQuaternion(boat.quaternion).add(boat.position)
       sampleSurface(contact.x,contact.z)
-      if (!blade) contact.y=level(contact.z)+sample.wave+(surging?stage(contact.z):0)
+      if (!blade) contact.y=level(contact.z)+sample.wave
       if (lastSide!==side) prevContact.copy(contact)
       const c = Math.cos(boat.rotation.y), s = Math.sin(boat.rotation.y)
       const inv = 1/Math.max(.01,dt)
@@ -1383,7 +1159,7 @@ export function createEffects(ctx) {
     return n
   }
 
-  // A few fallen leaves mark the current in the quieter pools. Differential
+  // A few fallen leaves mark the current in the quieter water. Differential
   // velocity across a leaf turns it in eddies; the vertex shader fits its
   // curved blade to the same surface wave as the foam.
   const leafRng = rand(2067)
@@ -1392,7 +1168,9 @@ export function createEffects(ctx) {
     for (const p of litter) {
       p.age+=dt
       if (p.age>=p.life) {
-        p.z=-18+leafRng()*34
+        // Seed within 34 m downstream of the eye. A leaf landing in a
+        // rapid is lost in the foam, so retry soon instead.
+        p.z=clamp(eye.z-4+leafRng()*34,ZMIN,ZMAX)
         p.x=center(p.z)+width(p.z)*(leafRng()-.5)*1.73
         p.phase=TAU*leafRng()
         p.spin=(leafRng()-.5)*.82
@@ -1401,16 +1179,15 @@ export function createEffects(ctx) {
         p.size=.094+.089*leafRng()
         p.seed=leafRng()
       }
-      if (p.z>26) { p.life=0; continue }
+      if (rapids(p.z)>.45) { p.life=0; continue }
       sampleSurface(p.x,p.z)
       if (sample.depth<.06) { p.life=0; continue }
       const vx=sample.vx, vz=sample.vz, speed=Math.hypot(vx,vz)
       const dx=Math.sin(p.phase), dz=Math.cos(p.phase)
       const u=p.age/p.life
-      const alpha=smooth(0,.07,u)*(1-smooth(.81,1,u))*(1-smooth(16,26,p.z))
+      const alpha=smooth(0,.07,u)*(1-smooth(.81,1,u))
       if (visible(p.x,0,p.z,35) && alpha>.02) {
         let y=level(p.z)+sample.wave+.008, dy=-dz*.006
-        if(surging){y+=stage(p.z);dy+=dz*grade(p.z)}
         leaves.put(n++,p.x,y,p.z,dx,dy,dz,p.size*.39,p.size,alpha,p.seed,sample.turbulence,speed)
       }
       sampleDrift(p.x+.21*dx,p.z+.21*dz)
@@ -1420,28 +1197,23 @@ export function createEffects(ctx) {
     leaves.upload(n)
   }
 
-  function source(p, basin, trailing) {
+  function source(p, trailing) {
     p.splash = foamSplash.left>0
     if (p.splash) {
       foamSplash.left--
       const a = TAU*random(), r = foamSplash.radius*Math.sqrt(random())
       p.x = foamSplash.x+r*Math.cos(a)
       p.z = foamSplash.z+r*Math.sin(a)
-    } else if (basin) {
-      const hit = toes[(random()*toes.length)|0]
-      p.x = hit.x + hit.rx*(random()*2-1)
-      p.z = hit.z + .4+random()*5
-      if(surging)p.z+=footShift
     } else if (trailing && lee.length) {
       const site = lee[(random()*lee.length)|0]
       p.x = site.x + site.ux*(.015+site.scale*(random()-.22)*.25)
       p.z = site.z + random()*.47
     } else {
       // Seed the river in view, from just behind the eye to the end of
-      // the drawing range, below the falls and above the delta.
+      // the drawing range, inside the course.
       const reach = low ? 84 : 122
       const site = random() < .5 ? nearby(sites, reach, random) : null
-      const lo = Math.max(TOE+.5, eye.z-.3*reach), hi = Math.min(150, eye.z+reach)
+      const lo = Math.max(ZMIN, eye.z-.3*reach), hi = Math.min(ZMAX, eye.z+reach)
       if (site) {
         const offset = random()*.55
         p.x = site.x + site.ux*offset
@@ -1539,7 +1311,6 @@ export function createEffects(ctx) {
       const appear = motor && p.vz<0 ? smooth(.073,.195,t-.36*p.seed) : smooth(0,.037,t)
       const alpha = p.alpha*appear*(1-smooth(.28,1,t))*smooth(.01,.16,sample.depth)
       let h=level(p.z)+sample.wave+.013, dy=-vz*(.006+.081*rapids(p.z))
-      if(surging){h+=stage(p.z);dy+=vz*grade(p.z)}
       foam.put(n++,p.x,h,p.z,vx,dy,vz,width,length,alpha,motor ? 1+p.seed : p.seed,sample.turbulence,current)
       const downstream = Math.min(p.vy,sample.vx*vx+sample.vz*vz)+p.vz*(1-t)**2
       const spread = p.spin*(1-t) + clamp(sample.vx*vz-sample.vz*vx,-2,2)*.56
@@ -1560,7 +1331,7 @@ export function createEffects(ctx) {
       const trailing = i >= nFoam*.18 && i < nFoam*.77
       p.age += dt
       if (p.age >= p.life) {
-        source(p, i < nFoam*.18, trailing)
+        source(p, trailing)
         p.vx = sample.vx; p.vz = sample.vz; p.y = level(p.z)
         p.seed = random()
         p.life = trailing ? 1.45+random()*3.35 : 1.9 + random()*4.8
@@ -1586,15 +1357,13 @@ export function createEffects(ctx) {
       p.vz += trail*(sample.vz-p.vz)
       // Tracers follow the local current even when a recirculation cell reverses it.
       const speed = Math.max(.001, Math.hypot(sample.vx, sample.vz))
-      if (sample.depth < .02 || speed < .015 || (p.z > LIP-.92 && p.z < TOE+.16)) {
+      if (sample.depth < .02 || speed < .015) {
         p.life = 0
         continue
       }
       const axis = Math.max(.001,Math.hypot(p.vx,p.vz))
       const dx = p.vx/axis, dz = p.vz/axis
       let intensity = clamp(sample.foam + (sample.turbulence || 0)*.28, 0, 1)
-      if(surging && sample.extra>0)
-        intensity+=.32*(1-intensity)*smooth(0,65,sample.extra)*(sample.turbulence??0)
       const t = p.age / p.life
       const alpha = ((trailing ? .19 : .068) + .34*intensity + (p.splash ? .5 : 0)) * smooth(0,.084,t)
         * (1 - smooth(.48,1,t))*smooth(.013,.17,sample.depth)
@@ -1605,7 +1374,7 @@ export function createEffects(ctx) {
         // Sample the longitudinal pressure slope under a nearby raft.
         // The finer ripples are added separately by the vertex shader.
         const r2=(p.x-eye.x)**2+(p.y-eye.y)**2+(p.z-eye.z)**2
-        if(r2<32&&p.z<148&&len>.21&&sample.turbulence>.075){
+        if(r2<32&&len>.21&&sample.turbulence>.075){
           const near=(1-smooth(10,32,r2))*smooth(.075,.29,sample.turbulence)
           // In broken water a long thin patch separates into smaller clumps.
           const split=near*smooth(.27,.82,sample.turbulence)
@@ -1617,7 +1386,6 @@ export function createEffects(ctx) {
           const b=foamProbe.wave+level(p.z-dz*d)
           dy+=near*((a-b)/(2*d)-dy)
         }
-        if(surging){p.y+=stage(p.z);dy+=dz*grade(p.z)}
         foam.put(n++,p.x,p.y,p.z,dx,dy,dz,p.size,len,alpha,p.seed,sample.turbulence,speed)
       }
       p.x += sample.vx*dt
@@ -1631,12 +1399,11 @@ export function createEffects(ctx) {
     spindrift.update(dt,time)
     chineSpray.update()
     const natural = params.view === 'natural'
-    const active = !!(sim.surging || sim.flood?.active)
     uniforms.windForce.value = params.wind ?? 1
     const warm=params.warm||0
     uniforms.sprayLight.value.set(1+.18*warm,1-.16*warm,1-.32*warm).multiplyScalar(1-.4*(params.storm||0))
     leaves.mesh.visible = sheets.mesh.visible = mist.mesh.visible = drops.mesh.visible = foam.mesh.visible = natural
-    if (!natural || (!init && !dt && active===surging && eye.equals(camera.position) && rotation.equals(camera.quaternion))) return
+    if (!natural || (!init && !dt && eye.equals(camera.position) && rotation.equals(camera.quaternion))) return
     // Measure translation only across a continuous interval. A camera
     // cut, a paused orbit or reduced motion must not drag spray with it.
     const speed = uniforms.eyeSpeed.value
@@ -1647,24 +1414,11 @@ export function createEffects(ctx) {
     rotation.copy(camera.quaternion)
     forward.set(0,0,-1).applyQuaternion(rotation)
     uniforms.tick.value = time
-    surging=active
-    let flow=Math.sqrt(params.flow)
-    if(surging){
-      takeoff??=new Float32Array(nFans)
-      const extra=sim.extra?.(LIP)??0
-      flow=Math.sqrt(Math.max(0,params.flow+extra/60))
-      // Match the falling sheet's ballistic offset at t=1. Ease the
-      // transition for non-default base flows at the start and tail.
-      footShift=.62*(clamp(flow,.57,1.55)-1)*smooth(0,1,extra)
-    } else if(takeoff) takeoff=null
     splashes(dt)
-    const plumeCount = plumes(dt, time, flow, init)
-    const count = droplets(dt, flow, init, plumeCount)
-    const used=paddle(dt,count)
-    drops.upload(sim.cutbank&&ctx.landscape?.bankSpray?ctx.landscape.bankSpray(drops,used,capacity):used)
+    drops.upload(paddle(dt,droplets(dt,init)))
     leafDrift(dt,init)
     streaks(dt, init)
-    birds(time)
+    birds(time,eye.z)
     init = false
   }
   update(0,0)

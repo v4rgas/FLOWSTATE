@@ -5,7 +5,7 @@ import * as T from '../node_modules/three/build/three.module.js';
 import {flowGLSL} from './flow-map.js';
 import {rollerGLSL} from './rollers.js';
 import {renderTarget} from './targets.js';
-import {center,width,level,rand,smooth,clamp} from './world.js';
+import {ZMIN,ZMAX,center,width,level,rand,smooth,clamp} from './world.js';
 
 // A pressurised crest advances downstream and the exposed film thickens.
 // The two bounded terms and the shorter orbit set the culling envelope.
@@ -75,7 +75,8 @@ export const rollerReliefGLSL=/* glsl */`
   }
 `;
 
-const columns=36,rows=480,spacing=.625,origin=-160,visible=56,margin=4;
+// Roll stations every 62.5 cm along the whole course.
+const columns=36,spacing=.625,origin=ZMIN,rows=Math.ceil((ZMAX-ZMIN)/spacing),visible=56,margin=4;
 const slots=/* glsl */`
   uniform highp sampler2D stations;
   uniform float clock;
@@ -113,11 +114,10 @@ const step=/* glsl */`
   ${rollerGLSL}
   ${rollerReliefGLSL}
   uniform highp sampler2D prior,motion,foamHistory,eddy,section;
-  uniform sampler2D atlas,riverStage,windHeight;
-  uniform vec2 deltaGrid;
+  uniform sampler2D atlas,windHeight;
+  uniform vec2 deltaGrid,span;
   uniform float windForce;
   uniform int first,previousFirst;
-  uniform bool rising;
   uniform float elapsed,previousTime;
   layout(location=1) out highp vec4 nextMotion;
 
@@ -127,7 +127,7 @@ const step=/* glsl */`
     return lift+rollerRise(crest,foam,live);
   }
   float surfaceHead(vec2 q,float wave,float energy,float ripple,float live){
-    vec4 h=textureLod(channel,vec3(q*vec2(1.,360./460.),1.),0.);
+    vec4 h=textureLod(channel,vec3(q,1.),0.);
     vec4 f=textureLod(foamHistory,q,0.);
     float base=mix(h.x,h.z,flowTime)+f.b;
     return base+coating(base+wave,f,energy,ripple,live);
@@ -159,13 +159,13 @@ const step=/* glsl */`
     // The section table is nearest filtered. Interpolate with its own
     // derivatives so a drifting roll never snaps to a new simulation row.
     vec2 pixel=1./vec2(textureSize(eddy,0));
-    float y=(p.y+200.)/360.;
+    float y=(p.y-span.x)/span.y;
     vec4 crossSection=texture2D(section,vec2(.5,y));
-    vec2 bank=crossSection.xy+crossSection.zw*((fract(y/pixel.y)-.5)*360.*pixel.y);
+    vec2 bank=crossSection.xy+crossSection.zw*((fract(y/pixel.y)-.5)*span.y*pixel.y);
     float u=(p.x-bank.x)/bank.y;
-    if(abs(u)>.93||abs(p.y+36.)<4.)return;
+    if(abs(u)>.93)return;
     vec2 q=vec2(.5+.5*u,y);
-    vec2 uv=q*vec2(1.,360./460.);
+    vec2 uv=q;
     vec4 hydro=flowAt(uv);
     float speed=length(hydro.xy);
     float energy=smoothstep(.17,.65,hydro.w)*smoothstep(.48,3.1,speed);
@@ -174,7 +174,7 @@ const step=/* glsl */`
     // Face-centred velocities and forward divergence in metres.
     vec2 e=texture2D(eddy,q).xy;
     vec2 r=vec2(texture2D(eddy,q+vec2(pixel.x,0.)).r,texture2D(eddy,q+vec2(0.,pixel.y)).g);
-    vec2 delta=(r-e)/(pixel*vec2(2.*bank.y,360.));
+    vec2 delta=(r-e)/(pixel*vec2(2.*bank.y,span.y));
     float squeeze=-delta.x-delta.y;
     vec2 drift=.5*(r+e);
     drift.x+=dot(crossSection.zw,vec2(1.,u))*drift.y;
@@ -189,7 +189,7 @@ const step=/* glsl */`
     float crest=hydro.z+wave.z+foam.b;
     // Convert across-channel head differences into the same world
     // tangent used by the hydraulic mesh, including its meander.
-    vec2 hydraulic=flowSlope(uv,deltaGrid)*vec2(.25/bank.y,.5/460.)/deltaGrid;
+    vec2 hydraulic=flowSlope(uv,deltaGrid)*vec2(.25/bank.y,.5/span.y)/deltaGrid;
     hydraulic.y-=dot(crossSection.zw,vec2(1.,u))*hydraulic.x;
     vec2 slope=wave.xy-hydraulic+vec2(0.,xs.w);
     // Activation requires an exposed, aerated ridge. Once the lip
@@ -217,7 +217,6 @@ const step=/* glsl */`
     #ifdef SPECTRAL
       height+=.88*windForce*(1.-.72*hydro.w)*textureLod(windHeight,p/26.4,0.).r;
     #endif
-    if(rising)height+=texture2D(riverStage,vec2(.5,uv.y)).r;
     // The hydraulic normal spans a metre. Fit the base of a live roll
     // over its own footprint instead, including the moving foam relief.
     float bend=dot(crossSection.zw,vec2(1.,u));
@@ -516,7 +515,7 @@ function history(renderer,uniforms,foam,shape,fields){
     uniforms:{first,previousFirst,previousTime,prior,motion,elapsed,stations,clock,atlas:uniforms.atlas,
       eddy:foam.eddy,section:foam.section,windHeight:uniforms.windHeight,windForce:uniforms.windForce,
       channel:uniforms.channel,flowTime:uniforms.flowTime,wavePackets:uniforms.wavePackets,
-      foamHistory:uniforms.foamHistory,riverStage:uniforms.riverStage,rising:uniforms.rising,deltaGrid:uniforms.deltaGrid},
+      foamHistory:uniforms.foamHistory,span:uniforms.span,deltaGrid:uniforms.deltaGrid},
     vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:step
   });
   const plane=new T.Mesh(new T.PlaneGeometry(2,2),material),camera=new T.Camera();
@@ -570,12 +569,12 @@ function portable(sim,shape,crestAt){
         }
         const x=data[k],z=data[k+2];
         sim.sample(x,z,p,true);
-        if(p.depth<.15||p.turbulence<.28||p.foam<.23||Math.abs(z+36)<4){
+        if(p.depth<.15||p.turbulence<.28||p.foam<.23){
           data[k+3]=0;continue;
         }
         const speed=Math.hypot(p.vx,p.vz);
         const h=p.wave+crestAt(x,z,p,0,1);
-        const y=level(z)+h+(sim.surging?sim.stage(z):0);
+        const y=level(z)+h;
         const power=birth?smooth(.018,.21,h)*smooth(.29,.75,p.foam)*smooth(.8,3.1,speed):
           data[k+3]*Math.exp(-dt*11*(1-smooth(-.084,.12,h)));
         if(power<.18||speed<.62){data[k+3]=0;continue;}
@@ -637,7 +636,6 @@ export function makeCrowns(ctx,uniforms,foam,group,crestAt){
     fields.immersion.value=split?1-smooth(-.32,.008,ctx.portPlane?.[1]??0):0;
     // Past this point even the brightest tongue fails the vertex fade.
     if(ctx.params.view!=='natural'||(split?fields.immersion.value>.953:ctx.submerged||ctx.waterline)||
-       (ctx.game?.active&&ctx.game.lake)||
        start>=rows||start+visible<=0||Math.abs(eye.y-level(eye.z))>18)return;
     if(time!==previous||lastRow!==start){
       const lag=time-previous,fresh=previous<0||lag<0||lag>.11;

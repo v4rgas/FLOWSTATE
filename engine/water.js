@@ -1,25 +1,13 @@
 import {frothMap} from './materials.js'
-import {outletTiles} from './vortex-mesh.js';
-import {sinkUniforms,sinkVertex,sinkFragment} from './vortex-shader.js';
-import {sinkHeight} from './vortex-flow.js';
-import {wakeDetail} from './wake-detail.js';
-import {lakeSwell,lakeSwellGLSL,crossingContact} from './lake-swell.js';
 import {createSkyline} from './snell.js';
 import {portPack} from './port-normal.js';
 import {makeCrowns,rollerReliefGLSL,rollerHead,maxRollerShift} from './crowns.js';
-import {makePoolVolume} from './pool-volume.js';
 import {flowGLSL,flowMap} from './flow-map.js';
-import {bankGLSL} from './flood-front.js';
-import {stageProfile,rockWakeGLSL} from './river-level.js';
 import {softenSun} from './sun.js';
 import {hullLightGLSL} from './hull-light.js';
-import {impactGLSL,impactHeight} from './impact.js';
-import {bankPitch,swashGLSL,swashHeight} from './runup.js';
-import {shoreGain,waterColumn} from './swash.js';
+import {shoreGain} from './swash.js';
 import {portRadius} from './waterline.js';
-import {createSilt,stirPatch,siltGLSL,siltSurfaceGLSL} from './silt.js';
-import {reachIndices,reachStations,sheetSpacing} from './reach-grid.js';
-import {createReachCuller} from './reach-culling.js';
+import {reachIndices,createReachCuller} from './reach-culling.js';
 import {breakingGLSL} from './breaking.js';
 import {windowGLSL} from './dive.js';
 import * as THREE from '../node_modules/three/build/three.module.js';
@@ -28,13 +16,11 @@ import { makePackets, rollerGLSL } from './rollers.js';
 import {coupleReturn} from './return-light.js';
 import { makeWind } from './capillary.js';
 import { breeze, gravityHeight, gravityGLSL } from './breeze.js';
-import { windExposure } from './fetch.js';
-import { buildShoal, shoalGLSL, windX, windZ } from './shoal.js';
 import { makeFoam } from './foam.js';
 import { makeStones, stoneGLSL } from './stones.js';
 import { createRain } from './rain.js';
 import { makeWake,wakeCoordGLSL } from './wake.js';
-import { ZMIN, ZMAX, LIP, TOE, DROP, width, center, level, noise, clamp, smooth, rand, rocks } from './world.js';
+import { ZMIN, ZMAX, width, center, level, rapids, clamp, smooth, rocks } from './world.js';
 
 // One periodic tile supplies two wave slopes, an intensity field and the
 // distance to the nearest bubble edge. Built once, so all octaves mip cleanly.
@@ -113,15 +99,17 @@ function surfaceAtlas() {
 // exposed boulder rims and paired downstream shear layers in channel space.
 // The live solution supplies both the energy and advection of the resulting
 // foam. This texture alone contains no moving water.
-export function wakeTexture(stones=rocks) {
-  const nx = 256, nz = 2048;
-  const stride = (ZMAX-ZMIN)/nz;
+// The texture shares the hydraulic grid's v coordinate. About 4.5 rows
+// per metre resolve the bow ring of a 20 cm stone.
+function wakeTexture({zmin:ZMIN,span}, stones=rocks) {
+  const length = span.value.y;
+  const nx = 256, nz = Math.min(16384, Math.ceil(4.45*length));
+  const stride = length/nz;
   const data = new Uint8Array(nx*nz*4);
   const sq = x => x*x;
   for (const stone of stones) {
     const {x,z,rx,ry,rz,y,rot} = stone;
-    if (z >= 154 || Math.abs(x-center(z)) > width(z)+rx*.86 ||
-        (z>LIP-1 && z<TOE) || y+ry<level(z)-.23 || rx<.18) continue;
+    if (Math.abs(x-center(z)) > width(z)+rx*.86 || y+ry<level(z)-.23 || rx<.18) continue;
     const scale = Math.sqrt(1 - sq(clamp((level(z)-y)/ry,0,.88)));
     const head=clamp((y+ry-level(z))/1.5,0,1);
     const w = width(z), u = (x-center(z))/w;
@@ -138,12 +126,11 @@ export function wakeTexture(stones=rocks) {
       const drift = smooth(.1,2.8,d);
       const mid=center(row),shift=(mid+span*u-x)*drift;
       const left=x+shift-mid;
-      // Bake the band swept by the waterline up to the 0.625 m
-      // stage bound in flood.js. The mesh hides its inner edge
-      // until rising water reaches that part of the crown.
+      // The bow ring is the band where the steady waterline cuts the
+      // stone, widened inward by 5 cm so the rim survives filtering.
       const dip=level(row)-y;
       const rim=Math.sqrt(1-sq(clamp(dip/ry,0,.88)));
-      const inner=Math.sqrt(1-sq(clamp((dip+.625)/ry,0,1)));
+      const inner=Math.sqrt(1-sq(clamp((dip+.05)/ry,0,1)));
       const exposed=1-.90*smooth(0,.34,dip-ry);
       const contact=d<l+.9?shift:0;
       const start = Math.max(0,Math.floor((.5+.5*(left-side-Math.max(0,contact))/span)*nx));
@@ -183,67 +170,43 @@ export function wakeTexture(stones=rocks) {
   return texture;
 }
 
-const lipRocks = rocks.filter(r => Math.abs(r.z - LIP) < r.rz &&
-  r.y + r.ry > level(LIP) && Math.abs(r.x - center(LIP)) < width(LIP));
-function sheetStrength(dx) {
-  let attenuation = 0;
-  for (const r of lipRocks) {
-    const gap = Math.abs(dx + center(LIP) - r.x)/r.rx;
-    attenuation = Math.max(attenuation,.78*(1.-smooth(.12,1.04,gap)));
-  }
-  return .43*noise(dx*.81,90)+.16*noise(dx*2.43,34)-attenuation;
-}
-
-// The curtain follows a ballistic arc. Its edges spread with the channel but
-// the main jet stays about as wide as the sill, leaving cliff faces exposed.
-function reach(begin,end,dz,columns,sheetStep,shoal=false,first=0,total=columns) {
-  const stations=reachStations(begin,end,dz,sheetStep);
-  const rows=stations.length-1,stride=columns+1;
+// One strip of the water surface. Rows follow the channel and columns
+// span the wetted width plus a 1.05 m margin over each bank, where the
+// bed depth test trims the mesh at the waterline.
+function reach(begin,end,dz,columns,span,first=0,total=columns) {
+  const rows=Math.ceil((end-begin)/dz),stride=columns+1;
   const n = (rows + 1) * stride;
   const index=reachIndices(rows,columns);
   const p = new Float32Array(n * 3), uv = new Float32Array(n * 2);
-  const profile = new Float32Array(n * 4), section = new Uint8Array(3*n);
-  const head = level(LIP);
+  const profile = new Float32Array(n * 2), section = new Uint8Array(2*n);
   for (let j = 0; j <= rows; j++) {
-    const z=stations[j];
+    const z=begin+(end-begin)*j/rows;
     const x0 = center(z), w = width(z), y = level(z);
-    const drop = clamp((head - y) / (head - level(TOE)), 0, 1);
-    const arc = Math.sqrt(drop);
-    const curtain = smooth(LIP - 0.07, LIP + .39, z) * (1 - smooth(TOE - .15, TOE, z));
     // Once the mean grade reaches zero the same field carries the bank tangent.
     const slope = (level(z - .08) - level(z + .08)) / .16;
     // At constant normalized cross-stream position u, the water column
     // moves sideways by (center' + u width') metres per downstream metre.
     const shift=(center(z+.08)-center(z-.08))/.16;
     const taper=(width(z+.08)-width(z-.08))/.16;
-    const shore=shoal&&z>166&&z<250;
-    const left=shore?bankPitch(z,-1):slope,right=shore?bankPitch(z,1):slope;
     for (let i = 0; i <= columns; i++) {
       const v = j * stride + i;
-      const dx = waterColumn(first+i,total,w,z);
-      const jet = (z >= LIP - 1 && z <= TOE + 1) ? sheetStrength(dx) : 0;
-      const fallZ = LIP + (TOE - LIP) * arc + jet * arc * (1 - smooth(.77, 1, drop));
+      const dx = (2*(first+i)/total-1)*(w+1.05);
       p[3*v] = x0 + dx;
       p[3*v+1] = y;
-      p[3*v+2] = z + (fallZ - z) * curtain;
+      p[3*v+2] = z;
       uv[2*v] = .5 + .5 * dx / w;
-      uv[2*v+1] = (z - ZMIN) / (ZMAX - ZMIN);
-      profile[4*v] = dx;
-      // The fall trajectory is only used at the fall. Reuse the same
-      // interpolant in the lake without another texture or sampler.
-      profile[4*v+1] = z>135 ? windExposure(x0+dx,z) : arc;
-      if(z>135)section[3*v]=Math.round(255*windExposure(x0+dx,z,1));
-      section[3*v+1]=Math.min(255,Math.round(255*6/w));
-      section[3*v+2]=clamp(Math.round(128+38*(shift+taper*dx/w)),0,255);
-      profile[4*v+2] = z>=160 ? shoreGain(dx,w,z) : jet;
-      profile[4*v+3] = dx<0 ? left : right;
+      uv[2*v+1] = (z - span.x) / span.y;
+      profile[2*v] = dx;
+      profile[2*v+1] = slope;
+      section[2*v]=Math.min(255,Math.round(255*6/w));
+      section[2*v+1]=clamp(Math.round(128+38*(shift+taper*dx/w)),0,255);
     }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(p, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  g.setAttribute('sectionData', new THREE.BufferAttribute(section, 3, true));
-  g.setAttribute('profile', new THREE.BufferAttribute(profile, 4));
+  g.setAttribute('sectionData', new THREE.BufferAttribute(section, 2, true));
+  g.setAttribute('profile', new THREE.BufferAttribute(profile, 2));
   g.setIndex(new THREE.BufferAttribute(index, 1));
   return g;
 }
@@ -255,36 +218,32 @@ const shared = /* glsl */`
   uniform sampler2D windHeight;
   uniform float headSea, gustClock;
   uniform vec3 rollerPace;
-  #ifdef SHOAL
-    ${shoalGLSL}
-    varying vec4 vShoal;
-  #endif
-  uniform vec4 fallPlane;
+  // World z of the grid's first row edge and the grid length in metres.
+  uniform vec2 span;
   uniform vec4 climate; // warm sun, storm fraction, optical clarity, polarizer
   uniform sampler2D frothMap, foamHistory;
   #ifdef HISTORY
     uniform vec2 foamBand;
     float detailWeight(float y) {
-      float z=460.*y-200.;
+      float z=span.x+span.y*y;
       float d=min(z-foamBand.x,foamBand.y-z);
       return smoothstep(12.,32.,d);
     }
   #endif
   vec4 detail(vec2 uv0){
     #ifdef HISTORY
-      if(uv0.y>=.78)return vec4(0.);
       float weight=detailWeight(uv0.y);
       if(weight<=0.)return vec4(0.);
-      vec4 local=texture2D(foamHistory,uv0*vec2(1.,460./360.));
+      vec4 local=texture2D(foamHistory,uv0);
       local.ba*=weight;
-      return local*(1.-smoothstep(.749,.78,uv0.y));
+      return local;
     #else
       return vec4(0.);
     #endif
   }
   ${wakeCoordGLSL}
   varying vec2 vHull;
-  uniform float clock, sheetClock, windForce;
+  uniform float clock, windForce;
   #ifdef SIMPLE_SHADOW
     uniform bool moving;
   #else
@@ -295,14 +254,10 @@ const shared = /* glsl */`
   varying vec4 vHydro;
   varying vec3 vLoad;
   varying float vLight, vRoll;
-  uniform vec2 lipToe;
-  uniform vec2 ends;
-  uniform float sillWidth;
   uniform mat4 mirrorMatrix;
-  varying vec4 vClip, vMirror, vProfile;
+  varying vec4 vClip, vMirror;
   varying vec3 vWorld, vPlane;
   varying vec2 vGrid;
-  ${sinkUniforms}
 `;
 
 const vertexShader = shared + /* glsl */`
@@ -310,134 +265,40 @@ const vertexShader = shared + /* glsl */`
   #include <shadowmap_pars_vertex>
   #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
     uniform highp sampler2DShadow sunlightDepth;
-    // A solar radius of .00465 rad covers 41 cm at 88 m. Approximate
-    // the disk for distant pines at vertex rate using the same depth
-    // attachment as the fragment pass. Keep a point sample in the river.
-    float disk(vec3 p,vec2 axis){
-      vec3 a=vec3(axis,0.),b=vec3(-axis.y,axis.x,0.);
-      return textureLod(sunlightDepth,p+a,0.)+textureLod(sunlightDepth,p-a,0.)
-            +textureLod(sunlightDepth,p+b,0.)+textureLod(sunlightDepth,p-b,0.);
-    }
-    float lakeSun(vec4 coord,float z){
+    // Moving Economy shades the river per vertex with one comparison.
+    float vertexSun(vec4 coord){
       vec3 p=coord.xyz/coord.w;
       p.z+=directionalLightShadows[0].shadowBias;
       if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.;
       float lit=textureLod(sunlightDepth,p,0.);
-      if(z>147.){
-        #ifdef SIMPLE_SHADOW
-          float wide=(lit+disk(p,vec2(.927,.375)*(.33/152.)))*.2;
-          lit=mix(lit,wide,moving?.62:1.);
-        #else
-          float outer=disk(p,vec2(.927,.375)*(.41/152.));
-          float inner=disk(p,vec2(.308,.680)*(.41/152.));
-          lit=(lit+outer+inner)/9.;
-        #endif
-      }
       return mix(1.,lit,directionalLightShadows[0].shadowIntensity);
     }
   #endif
   ${rollerGLSL}
   ${rollerReliefGLSL}
-  ${impactGLSL}
-  uniform sampler2D riverStage,wakeMap;
-  #ifdef RESERVOIR
-    uniform float lakeDrop;
-  #endif
-  uniform bool rising,rapidCamera;
-  ${bankGLSL}
-  attribute vec4 profile;
-  attribute vec3 sectionData;
+  uniform sampler2D wakeMap;
+  uniform bool rapidCamera;
+  attribute vec2 profile; // metres from the channel axis, mean grade
+  attribute vec2 sectionData;
   ${gravityGLSL}
-  ${lakeSwellGLSL}
-  ${swashGLSL}
-  ${sinkVertex}
   uniform vec2 deltaGrid;
   void main() {
     vec4 hydro = flowAt(uv);
     vec2 st = position.xz;
     float foamZone = hydro.a;
-    float z = mix(ends.x, ends.y, uv.y);
-    float fall = smoothstep(lipToe.x - 0.2, lipToe.x + 0.42, z)
-               * (1. - smoothstep(lipToe.y - .15, lipToe.y + .32, z));
-    float fade = z>=160. ? profile.z :
-      (1. - smoothstep(.87, 1.02, abs(uv.x * 2. - 1.))) * (1. - fall);
+    float fade = 1. - smoothstep(.87, 1.02, abs(uv.x * 2. - 1.));
     vec4 swell = texture2D(atlas, st * vec2(.023, .042) + vec2(-.016,-.034)*clock);
     vec4 ripple = texture2D(atlas, st * vec2(.053,.067) + vec2(.013,-.087)*clock);
     float amp = (.038 + .21*foamZone) * fade;
     vec3 world = position;
-    float bankWeight=0.;
-    vec2 bankNormal=vec2(0.);
-    vec2 stage=vec2(0.);
     // 1/(4 * half-width), and dx/dz at constant u. The factor four
     // includes the full width and the two-sided difference stencil.
-    vec2 metric=vec2(sectionData.y/24.,(255.*sectionData.z-128.)/38.);
-    if(rising){
-      vec4 section=texture2D(riverStage,vec2(.5,uv.y));
-      stage=section.rg;
-      // The mesh continues 1.05 m past the channel edge. Spread the
-      // front across those vertices too, to avoid a stretched triangle
-      // where the surface first meets an advancing bank.
-      float strip=smoothstep(28.5,32.5,z)*(1.-smoothstep(79.5,83.5,z));
-      float band=.14+4.2*metric.x*strip;
-      float f=saturate((abs(uv.x*2.-1.)-.86)/band);
-      float wing=f*f*(3.-2.*f);
-      float reach=2.95*smoothstep(.0,.11,stage.x)+5.65*stage.x;
-      if(z>28.&&z<84.&&wing>0.){
-        float side=sign(profile.x);
-        reach=max(0.,reach+(side>0.?section.a:section.b));
-        float edge=abs(profile.x)*(1.-1./abs(uv.x*2.-1.))+wing*reach;
-        if(edge>0.){
-          float along;
-          vec4 bank=bankFront(edge,side,z,along);
-          float lateral=smoothstep(.0,.1875,edge);
-          bankWeight=lateral*smoothstep(.001,.035,stage.x)*strip;
-          bankNormal=bank.yz*lateral;
-          world.y+=bank.x*lateral;
-          // Fast runout ruffles the sky reflection along the waterline.
-          // Stay below the threshold for a whitewater roller.
-          vec2 wash=vec2(bank.w,along);
-          float rough=.14*smoothstep(.025,.88,length(wash));
-          hydro=mix(hydro,vec4(wash,0.,rough),bankWeight);
-          fade*=1.-bankWeight;
-        }
-      }
-      world.y+=stage.x;
-      world.x+=sign(profile.x)*wing*reach;
-      metric.x/=1.+reach*(24./band)*f*(1.-f)*metric.x;
-      float t=saturate(stage.x/.11);
-      metric.y-=sign(profile.x)*wing*stage.y*(5.65+(2.95*6./.11)*t*(1.-t));
-    }
-    world.y+=hydro.z*fade+amp*(1.-bankWeight)*(swell.b+ripple.b-1.);
+    vec2 metric=vec2(sectionData.x/24.,(255.*sectionData.y-128.)/38.);
+    world.y+=hydro.z*fade+amp*(swell.b+ripple.b-1.);
     #ifdef SPECTRAL
-    vec2 phasePoint=st;
     float strength=fade*windForce*(1.-.72*foamZone);
-    #ifdef SHOAL
-      vShoal=localShoal(st);
-      phasePoint+=windBearing*vShoal.x;
-      strength*=vShoal.w;
-    #endif
-    float swellHeight=texture2D(windHeight,phasePoint/26.4).r;
+    float swellHeight=texture2D(windHeight,st/26.4).r;
     world.y += swellHeight*.88*strength;
-    #ifdef SHOAL
-      vec2 crossSlope=vec2(0.);
-      if(st.y>160.){
-        vec3 packet=lakePacket(st);
-        world.y+=strength*packet.z;
-        crossSlope=strength*packet.xy;
-      }
-    #endif
-    // The shallow circular orbit sharpens windward crests and softens
-    // troughs. Move the mesh opposite its local normal on the open lake.
-    // Upstream only the wind height contributes. Leave the orbital
-    // texture fetch inside its nonzero part of the inlet taper.
-    float orbit=smoothstep(148.,173.,z);
-    if(orbit>0.){
-      vec2 tilt=texture2D(windMap,phasePoint/26.4).rg-.5;
-      #ifdef SHOAL
-        tilt+=vShoal.yz*dot(tilt,windBearing);
-      #endif
-      world.xz-=.154*strength*tilt*orbit;
-    }
     #else
     // The portable path keeps a few gravity components on the mesh.
     vec3 waveS,waveC;
@@ -451,25 +312,8 @@ const vertexShader = shared + /* glsl */`
     float energy = fade*smoothstep(.17,.65,foamZone)*smoothstep(.48,3.1,length(hydro.rg));
     energy *= .43+.84*swell.b;
     vec3 packet=energy>.0001?train(st,swell.b)*energy:vec3(0.);
-    packet+=impactWave(st,clock)*fade;
     vec2 slope=packet.xy;
-    #ifdef SHOAL
-      slope+=crossSlope;
-    #endif
-    float grade=profile.w;
-    #ifdef SHOAL
-      if(position.z>166. && position.z<250.){
-        grade=0.;
-        float r=abs(2.*uv.x-1.);
-        if(r>.29 && fade>0.){
-          float margin=abs(profile.x)*(1.-r)/r;
-          vec3 lap=shoreWaves(position.z,profile.x,margin,profile.w)
-            *(fade*windForce*(1.-.72*foamZone));
-          world.y+=lap.z;
-          slope+=lap.xy;
-        }
-      }
-    #endif
+    float grade=profile.y;
     vRoll=packet.z;
     world.y += vRoll;
     #ifdef HISTORY
@@ -508,17 +352,14 @@ const vertexShader = shared + /* glsl */`
       world.y+=boilHeight;
       vRoll+=boilHeight;
     #endif
-    world.y += .25 * profile.z * (1.-smoothstep(.35,1.5,abs(z-lipToe.x)));
-    // Skip the curtain texture away from the falling sheet.
-    if(fall>0.)world.z += fall * .32 * (texture2D(atlas, vec2(profile.x * .12, profile.y - sheetClock * .66)).b-.42);
 
     // Slopes from the simulated surface provide smooth crests over the
     // background channel gradient, even at a low geometric resolution.
     vec2 hydraulic=flowSlope(uv,deltaGrid);
-    hydraulic*=vec2(metric.x,.5/460.)/deltaGrid;
+    hydraulic*=vec2(metric.x,.5/span.y)/deltaGrid;
     hydraulic.y-=metric.y*hydraulic.x;
-    vPlane = normalize(vec3(hydraulic.x * fade - slope.x+bankNormal.x, 1.,
-                 grade + hydraulic.y * fade - slope.y + stage.y+bankNormal.y));
+    vPlane = normalize(vec3(hydraulic.x * fade - slope.x, 1.,
+                 grade + hydraulic.y * fade - slope.y));
     #ifndef SPECTRAL
       vPlane.xz -= vec2(dot(dW,vec3(.88,-1.5,.21)),dot(dW,vec3(1.87,1.23,3.11)));
     #endif
@@ -530,15 +371,14 @@ const vertexShader = shared + /* glsl */`
       if(d<.5)world.y+=texture2D(wakeMap,.5+q).r*wakeGain(world.xz)*fade;
     }
     // A rising lip can reach the near plane even at the river's 66 cm
-    // flight floor. Ease the highest crests close to the lens and keep
-    // the two diving areas independent of this adjustment.
+    // flight floor. Ease the highest crests close to the lens, except
+    // in the chute view, which looks through the rapid on purpose.
     float high=world.y-cameraPosition.y+.311;
-    if(!rapidCamera && high>0. && cameraPosition.z>10. && cameraPosition.z<147.){
+    if(!rapidCamera && high>0.){
       vec2 d=world.xz-cameraPosition.xz;
       float r2=dot(d,d);
       if(r2<.98*.98){
         float lens=1.-smoothstep(.31*.31,.98*.98,r2);
-        lens*=smoothstep(10.,18.,cameraPosition.z)*(1.-smoothstep(139.,147.,cameraPosition.z));
         // At the centre the excess tends to 9.5 cm, leaving 21.6 cm
         // of headroom. Apply the same derivative to the broad slope.
         float t=high/(high+.095);
@@ -547,16 +387,7 @@ const vertexShader = shared + /* glsl */`
         vPlane=normalize(vPlane);
       }
     }
-    #ifdef RESERVOIR
-      stage.x-=lakeDrop*smoothstep(164.,191.,position.z);
-      world.y-=lakeDrop*smoothstep(164.,191.,position.z);
-      pullSurface(world,vPlane);
-    #endif
     vWorld = world;
-    float exposure=z>135.?mix(profile.y,sectionData.x,headSea):profile.y;
-    // The waterfall occupies negative z. Reuse its cross-stream varying
-    // on the disjoint flood reach, with a full metre of unused margin.
-    vProfile = vec4(z>0.?bankWeight:profile.x,exposure,stage.x,fall);
     vGrid = uv;
     vec2 rel = world.xz - hullPose.xy;
     vHull = vec2(dot(rel,vec2(hullPose.w,-hullPose.z)),dot(rel,hullPose.zw));
@@ -578,13 +409,9 @@ const vertexShader = shared + /* glsl */`
     #endif
     if(moving)vLoad=loadAt(uv).rgb;
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
-      if(world.z>147.||moving)vLight=lakeSun(vDirectionalShadowCoord[0],world.z);
+      if(moving)vLight=vertexSun(vDirectionalShadowCoord[0]);
     #endif
     #include <fog_vertex>
-    #ifdef USE_FOG
-      // The solar path and the thin layer of air over the lake use radial range.
-      if(world.z>148.)vFogDepth=mix(vFogDepth,.9*length(mvPosition.xyz),smoothstep(148.,173.,world.z));
-    #endif
   }
 `;
 
@@ -607,9 +434,8 @@ const fragmentShader = shared + /* glsl */`
   #endif
   uniform int mode;
 
-  ${rockWakeGLSL}
   ${breakingGLSL}
-  float sunVisibility(float openWater) {
+  float sunVisibility() {
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
       DirectionalLightShadow light = directionalLightShadows[0];
       #if defined(SIMPLE_SHADOW) && !defined(SINGLE_PCF)
@@ -625,16 +451,6 @@ const fragmentShader = shared + /* glsl */`
         float d = texture2DCompare(directionalShadowMap[0],base + texel,cmp);
         return mix(.12,1.,mix(mix(a,b,f.x),mix(c,d,f.x),f.y));
       #else
-        #ifndef SIMPLE_SHADOW
-          // In deep water only a small share of the direct light still
-          // needs per-pixel occlusion. One bilinear comparison suffices.
-          if(openWater>=.999){
-            vec3 p=vDirectionalShadowCoord[0].xyz/vDirectionalShadowCoord[0].w;
-            p.z+=light.shadowBias;
-            if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.;
-            return mix(1.,texture(sunlightDepth,p),light.shadowIntensity);
-          }
-        #endif
         return getShadow(directionalShadowMap[0], light.shadowMapSize, light.shadowIntensity,
           light.shadowBias, light.shadowRadius, vDirectionalShadowCoord[0]);
       #endif
@@ -685,19 +501,6 @@ const fragmentShader = shared + /* glsl */`
     float t=clamp(top/max(.000003,gap),.04*edge,2.);
     return vec2(min(t,hi),t);
   }
-  // The signed gap to a surface at inverse axial depth d is
-  // 1 - t*dw/(w+dw) - w*d. Keep the tightest sign-changing interval
-  // among the two rightmost samples, falling back to the ray origin.
-  float bedCorrection(float first,float last,float w,float dw,float e,float t,float d){
-    float k=dw/max(.001,w+dw);
-    float g=1.-t*k-w*d;
-    float other=last/(w+last)-e*k;
-    bool bracket=g*other<0.;
-    float a=bracket?abs(other):first/(w+first);
-    float b=bracket?abs(g):max(0.,-g);
-    float delta=(bracket?e:0.)-t;
-    return delta*b/max(.000001,a+b)*smoothstep(.002,.035,abs(g)*w);
-  }
   // Refract the view into the bed. Both lenses consume the same
   // colour coordinate, water path and unbent terrain depth gap.
   vec4 bedRay(vec2 screen,vec3 V,vec3 ray,float depth){
@@ -705,7 +508,7 @@ const fragmentShader = shared + /* glsl */`
     float radial=length(cameraPosition-vWorld)/max(.01,vClip.w);
     float vertical=min(depth,max(0.,basePath*radial*max(.21,V.y)));
     float distanceAlongRay=vertical/max(.52,-ray.y);
-    // Project only the displacement to keep precision in the far lake.
+    // Project only the displacement to keep precision far downstream.
     vec3 shift=mat3(viewMatrix)*ray*distanceAlongRay;
     vec4 projected=vClip+projectionMatrix*vec4(shift,0.);
     vec2 toBed=.5+.5*projected.xy/max(.001,projected.w)-screen;
@@ -714,35 +517,12 @@ const fragmentShader = shared + /* glsl */`
     float valid=smoothstep(.009,.12,closestT)*step(.001,projected.w);
     float dw=projected.w-vClip.w;
     vec2 hit=bedIntersection(basePath,closestT,vClip.w,dw,edgeMask);
-    #ifndef SIMPLE_SHADOW
-      // At a ledge the two samples can belong to different surfaces.
-      // If the fitted crossing moved away from the sample, check the
-      // predicted depth there and tighten the bracket once.
-      float refine=smoothstep(158.,165.,vWorld.z)*smoothstep(.07,.25,abs(hit.x-edgeMask))
-                   *valid*smoothstep(.045,.64,edgeMask);
-      if(refine>0.){
-        vec2 uv=screen+toBed*hit.x;
-        float d=textureLod(sceneDepth,terrainUV(uv),0.).r;
-        float inverseZ=(1.-d)/clipPlanes.x+d/clipPlanes.y;
-        hit+=refine*bedCorrection(basePath,closestT,vClip.w,dw,edgeMask,hit.x,inverseZ);
-      }
-    #endif
     vec2 uvBed=screen+toBed*(valid*hit.x);
     float stepLength=hit.y*vClip.w/max(.001,vClip.w+(1.-hit.y)*dw);
     float section=min(distanceAlongRay,basePath*radial);
     float confidence=valid*smoothstep(.045,.64,edgeMask);
     float path=mix(section,distanceAlongRay*min(1.77,stepLength),confidence);
     return vec4(uvBed,path,basePath);
-  }
-  vec3 swashLine(vec3 color,float h,float light,vec3 waves,vec3 curls){
-    if(vWorld.z<=166. || h>=.144 || abs(vGrid.x-.5)<.36)return color;
-    float crest=vWorld.y-(${level(166).toFixed(5)})-vProfile.z;
-    float edge=1.-smoothstep(.016,.144,h);
-    float flecks=smoothstep(.49,.8,curls.g+.62*(waves.r-.5)+.39*(curls.b-.5));
-    float spill=smoothstep(.003,.056,crest)*smoothstep(166.,181.,vWorld.z);
-    float foam=spill*edge*(.057+.71*flecks)*smoothstep(.002,.019,h);
-    vec3 bubbles=vec3(.69,.78,.75)*(.24+.83*light)*(.68+.58*waves.b);
-    return mix(color,bubbles,foam);
   }
   vec3 flowColor(float speed) {
     vec3 blue = vec3(.024,.065,.166);
@@ -761,7 +541,6 @@ const fragmentShader = shared + /* glsl */`
     if (abs(determinant(worldJ)) < 1.e-9) return 0.;
     vec2 centerUV = vGrid - hydroJ * inverse(worldJ) * cell;
     vec2 flow = flowAt(centerUV).rg;
-    if(vWorld.z>1.&&vProfile.x>.5)flow=vHydro.xy;
     float speed = length(flow);
     vec2 dir = flow / max(.0001,speed);
     vec2 r = vec2(abs(dot(cell,vec2(-dir.y,dir.x))),dot(cell,dir));
@@ -775,11 +554,7 @@ const fragmentShader = shared + /* glsl */`
       * smoothstep(.12,.32,speed)*(1.-smoothstep(27.,55.,vClip.w));
   }
 
-  ${fallsGLSL}
-
   ${opticsGLSL}
-  ${siltGLSL}
-  ${siltSurfaceGLSL}
   ${windowGLSL}
 
   // The patch is much finer than a lake triangle. Apply its actual height
@@ -808,13 +583,7 @@ const fragmentShader = shared + /* glsl */`
     return 1.-.91*boatShade(vHull,sunDir,0.);
   }
 
-  // Mist scatters diffuse light back into foam in the shadow of the
-  // lip. Only the landing fans and their immediate surroundings brighten.
-  vec3 foamIllumination(float light,vec4 fan,float grain){
-    if(vWorld.z< -17.){
-      float bounce=.27*max(fan.w,fan.z)+.16*(1.-smoothstep(-30.,-17.,vWorld.z));
-      light+=(1.-light)*(.84+.38*grain)*bounce*smoothstep(-35.,-32.,vWorld.z);
-    }
+  vec3 foamIllumination(float light){
     return mix(vec3(.141,.182,.209),vec3(.966,1.04,1.02),light);
   }
   vec3 crestLightThrough(vec3 N,vec3 V,vec2 slope,float surge,float tke,float light,float fresnel){
@@ -832,7 +601,6 @@ const fragmentShader = shared + /* glsl */`
   // and lifetimes. Scatter under the interface before reflecting the sky.
   vec3 aerated(vec3 water,vec3 load,vec4 churn,vec2 gradG,vec3 ray,float path,
                vec3 N,float lit,vec3 breakup,float pockets){
-    if(vWorld.z>=149.)return water;
     float depth=clamp(path,0.,.34);
     float air=.6*load.r;
     #ifdef HISTORY
@@ -849,17 +617,16 @@ const fragmentShader = shared + /* glsl */`
     float cloud=0.;
     #ifdef HISTORY
       float overlap=min(churn.g,.79*churn.r+.21*air);
-      cloud=smoothstep(3.,15.,vWorld.z)*detailWeight(vGrid.y)
-            *smoothstep(.282,.593,overlap+.18*clamp(pockets,-1.,1.));
+      cloud=detailWeight(vGrid.y)*smoothstep(.282,.593,overlap+.18*clamp(pockets,-1.,1.));
     #endif
     float thick=max(0.,body-.315+.156*cloud);
     // Projected bubble area for an effective 1 mm population. Average
     // transmittance over an exponential distribution of subpixel paths.
     float tau=48.*thick*thick*depth;
-    float alpha=(1.-smoothstep(129.,149.,vWorld.z))*tau/(1.+tau);
+    float alpha=tau/(1.+tau);
     #if defined(HISTORY) && defined(SIMPLE_SHADOW)
       // The wide subsurface texels smear across the troughs.
-      alpha*=1.-.16*detailWeight(vGrid.y)*smoothstep(-6.,4.,vWorld.z);
+      alpha*=1.-.16*detailWeight(vGrid.y);
     #endif
     float face=clamp(.63+.84*max(0.,dot(N,sunDir))-.132*dot(gradG,sunDir.xz),.29,1.46);
     vec3 mint=mix(vec3(.012,.046,.044),vec3(.061,.17,.135),lit);
@@ -867,7 +634,7 @@ const fragmentShader = shared + /* glsl */`
     vec3 bounce=mix(mint,pearl,.82*smoothstep(.544,.94,body));
     // The light returned by a dense cloud varies across its folds,
     // even where the transported air field has reached its ceiling.
-    face*=1.+smoothstep(-9.,8.,vWorld.z)*clamp(pockets,-.62,.62);
+    face*=1.+clamp(pockets,-.62,.62);
     // Dense pockets return more diffuse light in the shade of a lip.
     float streak=cloud*smoothstep(.302,.693,body+.16*pockets);
     vec3 plume=mix(vec3(.125,.239,.201),vec3(.399,.718,.574),lit);
@@ -916,49 +683,23 @@ const fragmentShader = shared + /* glsl */`
     return vec4(bubbles,density);
   }
 
-  // Outside the foam history and the falls, a fast current can be
-  // perfectly clear. With no breaking crest the wash below bounds both
-  // film models. At .0021 the film is zero, and even the darkest hole
-  // attenuates the surface by at most .375*smoothstep(0,.59,.0021)
-  // or 0.00143%. Keep the contact, craft and wind terms in either case.
-  bool clearLake(float z,float speed,vec4 flow,float foam,vec2 wake,float contact) {
-    return z>162. && (
-      (speed<.39 && foam<.075 && flow.a<.20) ||
-      (vGrid.y>=.78 && flow.b+vRoll+.076*vPlane.z<=.021 &&
-       max(.33*foam,max(.71*wake.x,.52*wake.y))+contact*.25*flow.a<=.0021)
-    );
-  }
-
   // On slower devices in motion, use interpolated hydraulics and
-  // simplified shadows. Retain the projected bed over the lake.
+  // simplified shadows.
   vec3 movingWater(vec2 screen, vec3 V, vec4 waves, vec4 swirls, vec4 trail, float visibility, vec2 aFine, vec2 bFine, float kFine, float gainFine) {
     float lit=visibility*vSunBeam;
     vec3 load = vLoad.rgb;
-    // Downstream of the last channel rocks, spend these two reads
-    // on terrain depth. Keep the advected ripples and wind spectrum.
-    float lakeLens=smoothstep(158.,165.,vWorld.z);
     vec2 gustUV=vWorld.xz*vec2(.332,.59)+clock*vec2(-.19,-.16);
     vec2 rockUV=vGrid+(swirls.rg-.5)*vec2(.047,.0038);
     vec2 gustX=dFdx(gustUV),gustY=dFdy(gustUV);
     vec2 rockX=dFdx(rockUV),rockY=dFdy(rockUV);
-    vec4 wind=vec4(.5,.5,waves.b,.5);
-    vec2 wake=vec2(0.);
-    if(vWorld.z<158.){
-      vec4 gust=textureGrad(atlas,gustUV,gustX,gustY);
-      wind=mix(gust,wind,smoothstep(155.,158.,vWorld.z));
-      wake=rockWake(textureGrad(wakeMask,rockUV,rockX,rockY),vProfile.z);
-    }
+    vec4 wind=textureGrad(atlas,gustUV,gustX,gustY);
+    vec2 wake=textureGrad(wakeMask,rockUV,rockX,rockY).rg;
     vec2 slope = ((waves.rg-.5)*.77+(wind.rg-.5)*.58+(swirls.rg-.5)*.33)
                * (.058+.92*vHydro.a) * (1.+.78*wake.x+.58*wake.y);
     vec2 longSlope;
     slope+=surfaceWind(vWorld.xz,swirls.rg-.5,vHydro.a,longSlope);
     slope+=trail.rg+(motor?.216:.097)*trail.a*(waves.rg-.5);
     vec4 churn=detail(vGrid);
-    // A shelf cell has lateral momentum, without the roller and
-    // entrained air of the adjacent channel cell.
-    float bankFilm=1.-.88*(vWorld.z>1.?vProfile.x:0.);
-    load.r*=bankFilm;
-    churn.rg*=bankFilm;
     #ifdef HISTORY
       // Use the fragment quad to estimate both slopes in metres on
       // the coarse film. This avoids four more reads during movement.
@@ -969,7 +710,7 @@ const fragmentShader = shared + /* glsl */`
       vec2 detailSlope=grad.xz*(sign(grad.y)/max(2.e-7,abs(grad.y)));
       slope+=clamp(detailSlope,vec2(-.19),vec2(.19))*turbulent;
     #endif
-    vec3 N = normalize(vPlane + vec3((.78+.22*lakeLens)*slope.x,0.,slope.y));
+    vec3 N = normalize(vPlane + vec3(.78*slope.x,0.,slope.y));
     vec3 ray=refract(-V,N,.7502);
     vec2 offset = vec2(dot(slope,vec2(viewMatrix[0].x,viewMatrix[2].x)),
                        dot(slope,normalize(V.xz+vec2(.0001))));
@@ -977,21 +718,12 @@ const fragmentShader = shared + /* glsl */`
     vec2 toBed=-offset*.042*saturate(path);
     vec2 refractedUV=screen+toBed*bedRange(screen,toBed);
     float drop=load.g;
-    if(lakeLens>0.){
-      vec4 crossing=bedRay(screen,V,ray,load.g);
-      refractedUV=mix(refractedUV,crossing.xy,lakeLens);
-      path=mix(path,crossing.z,lakeLens);
-      drop=mix(drop,crossing.z*max(.52,-ray.y),lakeLens);
-    }
     vec3 bottom = texture2D(sceneColor,terrainUV(refractedUV)).rgb;
     if(wakeRegion.z>0. && drop<3.4){
-      vec2 hit=vWorld.xz+mix(-.7502*V.xz,ray.xz,lakeLens)*path;
+      vec2 hit=vWorld.xz-.7502*V.xz*path;
       bottom*=1.-.73*bottomShade(hit,sunDir,drop,N.xz)*(1.-.76*climate.y);
     }
-    float shelf=smoothstep(161.,174.,vWorld.z)*(1.-smoothstep(.84,2.09,load.g));
-    bottom*=mix(vec3(1.),vec3(1.08,1.23,.969),shelf);
     vec3 water = scatter(load,lit,lit,path,drop,bottom,waves.b,vHydro.z,N,V);
-    water=stirredBed(water,ray,drop,lit,swirls.rg-.5);
     float pockets=dot(waves.rg-swirls.gr,vec2(.94,1.4))+.71*(waves.b-swirls.b);
     water=aerated(water,load,churn,vec2(0.),ray,path,N,lit,vec3(waves.b,swirls.b,wind.b),pockets);
     vec4 prop=propellerWash(water,ray,path,load.b,waves,swirls,trail,lit);
@@ -1010,26 +742,23 @@ const fragmentShader = shared + /* glsl */`
     water+=crestLightThrough(N,V,slope,vHydro.b,vHydro.a,lit,fresnel);
     water+=directSun(V,N,longSlope,visibility,vHydro.a,fresnel);
     float speed=length(vHydro.xy);
-    if(!clearLake(vWorld.z,speed,vHydro,load.r,wake,0.)) {
+    {
       float fast=smoothstep(.39,2.04,speed);
       float front=spilling(dot(vPlane.xz,vHydro.xy)/(speed+.1),churn.a,waves.b);
       float crest=smoothstep(.021,.233,vHydro.b+vRoll+.076*vPlane.z)*(.31+.78*front);
-      vec4 fan=plungePool(vWorld.xz,vProfile.z,waves.rgb);
       // The transported film returns to the coarse flow field outside
       // the active window and on GPUs without float colour attachments.
       float base=.33*load.r;
-      float fanWash=.81*fan.z+.34*fan.w;
       #ifdef HISTORY
         float fine=detailWeight(vGrid.y);
-        base=mix(base,max(churn.r*(.726+.088*fan.w),.11*load.r),fine);
-        fanWash=mix(fanWash,.63*fan.z+.22*fan.w,fine);
+        base=mix(base,max(.726*churn.r,.11*load.r),fine);
         churn.r*=fine;
       #endif
       float wash=max(max(base,fast*max(.71*wake.x,.52*wake.y)),
-                     max(fanWash,crest*(.48+.14*vHydro.a)*fast));
+                     crest*(.48+.14*vHydro.a)*fast);
       wash=max(wash,.224*load.r+.198*crest*fast+.166*churn.r);
       wash+=.078*abs(churn.a);
-      float rolling=max(fan.w,fast*smoothstep(.36,.86,vHydro.a));
+      float rolling=fast*smoothstep(.36,.86,vHydro.a);
       vec2 warp=.051*(waves.rg-.5)+.040*(swirls.gr-.5);
       vec2 size=vec2(.396,.350);
       vec3 grains=mix(texture2D(frothMap,aFine*size+warp).rgb,
@@ -1043,8 +772,7 @@ const fragmentShader = shared + /* glsl */`
       #if defined(HISTORY) && defined(SIMPLE_SHADOW)
         // Two taps in motion. Split the film across the accelerating
         // rim using the same velocity and noise as the normal field.
-        float strip=fine*fast*smoothstep(-9.,8.,vWorld.z)*(1.-smoothstep(129.,149.,vWorld.z))
-                   *smoothstep(.105,.395,vHydro.a);
+        float strip=fine*fast*smoothstep(.105,.395,vHydro.a);
         float rim=strip*smoothstep(.14,.54,wash);
         float jet=clamp(7.45*churn.b+.81*churn.a,-1.,1.);
         float cells=.53*body+dot(grains.gb-.5,vec2(.86,.77));
@@ -1063,16 +791,14 @@ const fragmentShader = shared + /* glsl */`
         water*=1.-.19*strip*(1.-froth);
         face*=1.+rim*clamp(.86*cells+.22*jet-.71*gaps,-.69,.57);
       #endif
-      vec3 foamLight=foamIllumination(lit,fan,grains.r);
+      vec3 foamLight=foamIllumination(lit);
       foamLight*=mix(vec3(1.),vec3(.68,.749,.792),climate.y)*mix(vec3(1.),vec3(1.16,.848,.664),climate.x);
-      vec3 spume=foamLight*face*(.26+.65*grains.b+.43*grains.g+.19*wind.b+crestLight+.52*fan.z);
+      vec3 spume=foamLight*face*(.26+.65*grains.b+.43*grains.g+.19*wind.b+crestLight);
       float occlusion=smoothstep(.0,.59,wash)*(1.-smoothstep(.01,.25,grains.r));
       water*=1.-(.24+.135*rolling)*occlusion;
       water=mix(water,spume,froth*(.75+.24*grains.r));
     }
     water *= 1. - .19*wake.x - .26*(1.-smoothstep(0.,.22,load.g));
-    water=swashLine(water,load.g,lit,waves.rgb,swirls.rgb);
-    if (vProfile.w > .001) water = mix(water,waterfall(bottom,vLight*vSunBeam),vProfile.w);
     return mix(water,prop.rgb,prop.a);
   }
 
@@ -1131,21 +857,20 @@ const fragmentShader = shared + /* glsl */`
   float flowGain(float k,float amount) {
     return 1.+amount*(.861892*inversesqrt(1.-2.*k*(1.-k))-1.);
   }
-  ${sinkFragment}
   vec3 shadeRiver(vec2 screen) {
     if (mode == 2) {
       // Keep the diagnostic grain / morphology palette visible on the bed.
       return mix(texture2D(sceneColor, terrainUV(screen)).rgb,vec3(.028,.165,.172),.031);
     }
-    vec4 velocity = moving||(vWorld.z>1.&&vProfile.x>0.) ? vHydro : flowAt(vGrid);
-    float z = mix(ends.x, ends.y, vGrid.y);
+    vec4 velocity = moving ? vHydro : flowAt(vGrid);
+    float z = span.x+span.y*vGrid.y;
     vec2 st = vWorld.xz;
     vec3 V = normalize(cameraPosition - vWorld);
     float tke = velocity.a;
     #ifdef HISTORY
       // Keep a material coordinate over an advancing lip. Sampling only
       // in horizontal projection stretches the bubbles down a steep face.
-      st.y=mix(st.y,z,.84*(1.-smoothstep(120.,145.,z))*smoothstep(.42,.87,tke));
+      st.y=mix(st.y,z,.84*smoothstep(.42,.87,tke));
     #endif
 
     // Two overlapping advections reset to zero distortion when invisible.
@@ -1165,8 +890,7 @@ const fragmentShader = shared + /* glsl */`
     float currentSpeed=length(velocity.rg);
     vec2 skin=velocity.rg;
     #ifdef HISTORY
-      float run=smoothstep(-9.,8.,z)*(1.-smoothstep(129.,149.,z));
-      float roller=run*smoothstep(.22,.69,tke)*smoothstep(1.2,2.39,currentSpeed);
+      float roller=smoothstep(.22,.69,tke)*smoothstep(1.2,2.39,currentSpeed);
       float forward=velocity.g/(currentSpeed+.01);
       roller*=.945*smoothstep(.35,.85,forward);
       float hold=1.-roller*max(0.,1.-rollerPace.x/(currentSpeed+.01));
@@ -1179,8 +903,8 @@ const fragmentShader = shared + /* glsl */`
     #ifdef HISTORY
       // Keep the reset position close to the passing trains. Correct
       // the two short advections for that motion exactly once.
-      origin.y-=run*rollerPace.y;
-      drift.y+=run*rollerPace.z;
+      origin.y-=rollerPace.y;
+      drift.y+=rollerPace.z;
     #endif
     vec2 travel=(skin-drift)/rate;
     vec2 a=origin-travel*(phase-.5),b=origin-travel*(phaseB-.5);
@@ -1196,17 +920,13 @@ const fragmentShader = shared + /* glsl */`
       float streaks = smoothstep(.60,.79,swirls.b+.34*(.42-waves.a));
       vec3 base = flowColor(speed) * (.93+.16*swirls.b) + vec3(streaks)*.33;
       vec3 arrow = mix(vec3(2.1), vec3(.017,.063,.07),smoothstep(2.2,3.9,speed));
-      return mix(base,arrow,directionGlyph(st)*(1.-vProfile.w));
+      return mix(base,arrow,directionGlyph(st));
     }
-    bool hiddenSheet=vProfile.w>.001 && vProfile.y>.059 && vProfile.y<.994;
     float contrast=.76*smoothstep(.22,.64,tke)*smoothstep(.03,.44,dot(travel,travel));
     float gain=flowGain(k,contrast);
     waves.rgb=.5+(waves.rgb-.5)*gain;
     swirls.rgb=.5+(swirls.rgb-.5)*gain;
     vec4 trail=wavelet(st);
-    #ifdef RESERVOIR
-      trail.rg+=sprayHere.xy;
-    #endif
     if(stoneCount>0)trail.rg+=stoneSlope(st);
     // Offset the fine layer by a quarter turn. Its fastest blend now
     // coincides with a single undiluted sample in the broader layer.
@@ -1217,20 +937,10 @@ const fragmentShader = shared + /* glsl */`
     if (moving) {
       float lit=vLight*boatSun();
       vec3 color=movingWater(screen,V,waves,swirls,trail,lit,aFine,bFine,kFine,gainFine);
-      if(hiddenSheet)discard;
       return hullWater(color,waves,swirls,trail,lit*vSunBeam);
     }
-    if(hiddenSheet)discard;
     vec3 load = loadAt(vGrid).rgb;
-    // Preserve tight shadows at shallow rocks. The hull projection is
-    // close to its receiver everywhere, including over deep water.
-    float openWater=smoothstep(149.,171.,vWorld.z)*mix(.075,1.,smoothstep(.23,1.43,load.g));
-    #ifdef SIMPLE_SHADOW
-      const float softness=.66;
-    #else
-      const float softness=.89;
-    #endif
-    float terrainLight=mix(sunVisibility(openWater),vLight,softness*openWater);
+    float terrainLight=sunVisibility();
     float visibility=terrainLight*boatSun();
     float light=visibility*vSunBeam;
     vec4 caps = mix(texture2D(atlas,aFine*.502 + swirls.rg * .075),
@@ -1249,8 +959,7 @@ const fragmentShader = shared + /* glsl */`
     // Use this lookup for the bottom once past the last channel rocks.
     vec2 rockUV=vGrid+curls;
     vec2 rockX=dFdx(rockUV),rockY=dFdy(rockUV);
-    vec2 wake=vec2(0.);
-    if(vWorld.z<158.)wake=rockWake(textureGrad(wakeMask,rockUV,rockX,rockY),vProfile.z);
+    vec2 wake=textureGrad(wakeMask,rockUV,rockX,rockY).rg;
     slope *= 1. + .87*wake.x + .62*wake.y;
     slope+=trail.rg+(motor?.216:.097)*trail.a*(waves.rg-.5);
     vec4 churn=detail(vGrid);
@@ -1279,13 +988,10 @@ const fragmentShader = shared + /* glsl */`
       slope+=vec2(dxB.b,dzB.b)+foamTilt;
       gradG=-vec2(dxB.g,dzB.g);
     #endif
-    float bankFilm=1.-.88*(z>1.?vProfile.x:0.);
-    load.r*=bankFilm;
-    churn.rg*=bankFilm;
     vec3 N = normalize(vPlane + vec3(slope.x,0.,slope.y));
     if(waterline ? !gl_FrontFacing : submerged){
       #ifdef PORT_NORMAL
-        if(z<.0||rapidCamera)interfaceTag=undersideCode(normalize(mix(vPlane,N,.64)));
+        interfaceTag=undersideCode(normalize(mix(vPlane,N,.64)));
       #endif
       return underWindow(-V,N,trail,light,churn,load.g);
     }
@@ -1313,64 +1019,45 @@ const fragmentShader = shared + /* glsl */`
       bottom*=1.-vec3(.854,.794,.732)*shade*(1.-.76*climate.y);
     }
     bottom*=beam;
-    float shelf=smoothstep(161.,174.,z)*(1.-smoothstep(.84,2.09,load.g));
-    bottom*=mix(vec3(1.),vec3(1.08,1.23,.969),shelf);
     vec3 water=scatter(load,light,bedSun,path,vertical,bottom,waves.b,velocity.b,N,V);
-    water=stirredBed(water,ray,vertical,light*(.51+.49*beam),.67*(swirls.rg-.5)+.33*(caps.gr-.5));
     // Keep the pockets distinct from the slopes reflecting the sky.
     // Alpha stores distance from a cell edge, with a tile mean of .435.
     float pockets=.71*gainFine*(.435-caps.a)+.84*(caps.b-.5)
                  +dot(waves.rg-swirls.gr,vec2(.66,1.02));
     water=aerated(water,load,churn,gradG,ray,path,N,light,vec3(waves.b,swirls.b,caps.b),pockets);
     vec4 prop=propellerWash(water,ray,path,load.b,waves,swirls,trail,light);
-    float waterFace=smoothstep(149.,174.,z)*smoothstep(.24,.65,load.g);
-    vec2 mirrorSlope=mix(slope,longSlope,.248*openWater+.438*waterFace);
+    vec2 mirrorSlope=slope;
     // A short advected ripple turns narrow reflections more sharply
     // than it shifts the bed. Bound the added tilt on steeper faces.
     float flash=0.;
     vec3 sunFace=N;
-    if(z<149.&&vClip.w<32.&&tke>.23&&currentSpeed>1.5){
+    if(vClip.w<32.&&tke>.23&&currentSpeed>1.5){
       flash=smoothstep(.23,.66,tke)*smoothstep(1.5,4.1,currentSpeed)
-           *(1.-smoothstep(122.,149.,z))*(1.-smoothstep(11.,32.,vClip.w));
+           *(1.-smoothstep(11.,32.,vClip.w));
       vec2 tilt=(caps.rg-.5)*vec2(.73,1.);
       mirrorSlope+=tilt*(.495*flash*inversesqrt(.009+dot(tilt,tilt)));
       sunFace=normalize(vPlane+vec3(mirrorSlope.x,0.,mirrorSlope.y));
     }
-    vec3 opticalN=normalize(vPlane+vec3(mirrorSlope.x,0.,mirrorSlope.y)*(.86+.228*waterFace));
+    vec3 opticalN=normalize(vPlane+vec3(mirrorSlope.x,0.,mirrorSlope.y)*.86);
     vec3 reflected=riverMirror(V,opticalN,flash,water);
-    reflected=sheetAlongRay(reflected,reflect(-V,opticalN),false);
-    float fresnel=filmFresnel(V,normalize(mix(sunFace,opticalN,.649*waterFace)),path);
+    float fresnel=filmFresnel(V,sunFace,path);
     water=mix(water,reflected,fresnel);
     water+=crestLightThrough(N,V,slope,velocity.b,tke,light,fresnel);
     water+=directSun(V,sunFace,longSlope,visibility,tke,fresnel);
 
-    // No rip-breaking film far out on the open lake. Keep the transom
-    // wash, ripples, stone rings and shore contact, but bypass the four
-    // high-frequency whitewater lookups and the roller shading there.
     float rimDepth=thickness(screen+vec2(0.,min(.012,.063/vClip.w)));
     float contactShade=.39*(1.-smoothstep(.01,.14,basePath))
                       +.28*(1.-smoothstep(.0,.24,rimDepth))+.19*wake.x;
     vec3 contactTint=1.-contactShade*vec3(.98,.88,.75);
-    water=swashLine(water,vertical,light,waves.rgb,swirls.rgb);
     float contact=1.-smoothstep(.025,.134,basePath);
-    if(clearLake(z,currentSpeed,velocity,load.r,wake,contact))
-      return hullWater(mix(water*contactTint,prop.rgb,prop.a),waves,swirls,trail,light);
 
     // The aerated column outlives the surface bubbles. Broad compression
     // and ejection at boulders leave very different shapes on the water.
-    vec4 pool=plungePool(st,vProfile.z,waves.rgb);
-    #if defined(PLUNGE) && defined(HISTORY)
-      // Only the core is prescribed. The surface solver now carries
-      // the surrounding white streaks over the recirculating pool.
-      pool.w*=mix(1.,.43+.39*churn.g,detailWeight(vGrid.y));
-    #endif
-    float plunge=pool.z;
     float fast=smoothstep(.39,2.04,currentSpeed);
     float ejection=fast*max(.71*wake.r,.52*wake.g);
     float front=spilling(dot(vPlane.xz,velocity.rg)/(currentSpeed+.1),churn.a,waves.b);
     float crest=smoothstep(.021,.233,velocity.b+vRoll+.076*vPlane.z)*(.31+.78*front);
     float ridge=fast*smoothstep(.30,.81,tke);
-    float outlet=1.-smoothstep(129.,149.,z);
     #ifdef HISTORY
       // Stretch the two hole populations across the breaking lip.
       const vec2 web=vec2(.144,.181),speck=vec2(.468,.621);
@@ -1383,8 +1070,8 @@ const fragmentShader = shared + /* glsl */`
       float fine=detailWeight(vGrid.y);
     #endif
     #if defined(HISTORY) && !defined(SIMPLE_SHADOW)
-      float burst=ridge*outlet*fine;
-      float rapid=burst*smoothstep(-6.,3.,z);
+      float burst=ridge*fine;
+      float rapid=burst;
       if(rapid>0.){
         // A moving patch crosses the spatial phase offset. Its phase rate
         // is rate + dot(skin, grad(offset)). Correct only the film so
@@ -1396,7 +1083,7 @@ const fragmentShader = shared + /* glsl */`
         // Follow the turn of the current over the short phase interval.
         // The mapped channel changes width and direction with distance.
         // Clip the inferred acceleration where the backtrace hits a rock.
-        vec2 stepUV=.064*vec2(2.*vLoad.x*(skin.x-vLoad.y*skin.y),skin.y/460.);
+        vec2 stepUV=.064*vec2(2.*vLoad.x*(skin.x-vLoad.y*skin.y),skin.y/span.y);
         vec4 before=textureLod(channel,vec3(vGrid-stepUV,0.),0.);
         // Keep a turn in the velocity field, but damp acceleration
         // along a fast roller where the material speed has saturated.
@@ -1426,12 +1113,10 @@ const fragmentShader = shared + /* glsl */`
     #ifdef HISTORY
       // The bright, short-lived lip gives way to transported foam and
       // a longer-lived cloud of air below the glassy part of the wave.
-      float base=mix(.33*load.r,max(churn.r*(.726+.088*pool.w),.11*load.r),fine);
-      float upwelling=mix(.81*plunge+.34*pool.w,.63*plunge+.22*pool.w,fine);
+      float base=mix(.33*load.r,max(.726*churn.r,.11*load.r),fine);
       churn.r*=fine;
     #else
       float base=.33*load.r;
-      float upwelling=.81*plunge+.34*pool.w;
     #endif
     float shoulder=crest*(.48+.14*tke)*fast;
     // A standing jump sets the location, but the passing parcels set
@@ -1444,15 +1129,11 @@ const fragmentShader = shared + /* glsl */`
       shoulder*=1.+burst*.78*compress;
       base*=1.+burst*.78*(.21*jet+.33*(froth-.49));
     #endif
-    float turbulence=max(max(base,ejection),max(upwelling,shoulder));
+    float turbulence=max(max(base,ejection),shoulder);
     float wash=max(turbulence,.224*load.r+.198*crest*fast+.166*churn.r);
     wash+=contact*.25*tke+.078*abs(churn.a);
-    // Leave narrow, irregular streamers between the direct impact and
-    // the dark pool. The surface film only survives on the return flow.
-    float strands=pool.w*smoothstep(.17,.69,lace.g+.45*churn.r+.49*(swirls.b-.5));
-    wash=max(wash,.71*strands+.235*pool.w)+.119*strands;
-    float boiling=wash+.84*patches+.12*strands;
-    float rolling=max(pool.w,ridge)*outlet;
+    float boiling=wash+.84*patches;
+    float rolling=ridge;
     float face=.48+.52*saturate(dot(N,sunDir)+.39);
     float surfaceCover=1.;
     // Let narrow channels of unbroken water show through the broader
@@ -1461,7 +1142,7 @@ const fragmentShader = shared + /* glsl */`
       vec2 curve=4.*churn.rb-(left+right+back+ahead).rb;
       float bend=clamp(1.14*curve.x+9.*curve.y,-1.,1.);
       float jet=clamp(7.45*churn.b+.81*churn.a,-1.,1.);
-      float strip=fast*fine*run*smoothstep(.105,.395,tke);
+      float strip=fast*fine*smoothstep(.105,.395,tke);
       float rough=clamp(1.57*churn.r-.36+.31*jet+.13*bend,.0,1.);
       float lift=strip*smoothstep(.14,.54,wash);
       float cells=dot(vec4(waves.b,swirls.b,grains.b,lace.g)-.5,vec4(.51,.32,.66,.61));
@@ -1524,16 +1205,16 @@ const fragmentShader = shared + /* glsl */`
       crestLight*=1.-.32*strip;
       water*=1.-.19*strip*(1.-film);
     #endif
-    vec3 foamLight=foamIllumination(light,pool,grains.r);
+    vec3 foamLight=foamIllumination(light);
     foamLight*=mix(vec3(1.),vec3(.68,.749,.792),climate.y)*mix(vec3(1.),vec3(1.16,.848,.664),climate.x);
-    vec3 spume=foamLight*face*(.19+.64*grains.b+.41*lace.g+.27*fleck.b+crestLight+.52*plunge);
+    vec3 spume=foamLight*face*(.19+.64*grains.b+.41*lace.g+.27*fleck.b+crestLight);
     float occlusion=smoothstep(.0,.59,wash)*smoothstep(.75,.99,1.-lace.r);
     water*=1.-(.24+.135*rolling)*occlusion;
     vec3 filmColor=mix(water,spume,film*(.75+.24*grains.r));
     #if defined(HISTORY) && !defined(SIMPLE_SHADOW)
       // Near a rapid, look through a porous white cap into a wetter,
       // dimmer layer. The mesh has already lifted by vLoad.z metres.
-      float closeFoam=run*fine*fast*smoothstep(.06,.27,max(tke,.74*wash))
+      float closeFoam=fine*fast*smoothstep(.06,.27,max(tke,.74*wash))
                      *(1.-smoothstep(6.,12.,vClip.w));
       vec2 dxFoam=dFdx(st),dyFoam=dFdy(st);
       if(closeFoam>.01&&wash>.077){
@@ -1582,23 +1263,13 @@ const fragmentShader = shared + /* glsl */`
 
     water*=contactTint;
 
-    if (vProfile.w > .001) {
-      water = mix(water, waterfall(texture2D(sceneColor,terrainUV(screen)).rgb,light),vProfile.w);
-    }
-
     return hullWater(mix(water,prop.rgb,prop.a),waves,swirls,trail,light);
   }
 
   void main() {
     if(waterline && distance(cameraPosition,vWorld)<${portRadius.toFixed(4)})discard;
     interfaceTag=waterline&&!gl_FrontFacing?.13:.43;
-    #ifdef RESERVOIR
-      intakeFilm();
-    #endif
     vec3 colour=shadeRiver(.5 + .5*vClip.xy / vClip.w);
-    #ifdef RESERVOIR
-      colour=foldContact(shadeIntake(colour));
-    #endif
     gl_FragColor=vec4(colour,interfaceTag);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -1611,7 +1282,17 @@ const fragmentShader = shared + /* glsl */`
 `;
 
 import {createRapidVolume} from './rapid-volume.js';
-import { fallsGLSL, makeJets } from './falls.js';
+
+// Rows of the surface mesh. Rapids need 19 cm rows to carry the rollers
+// and their slopes; pools between them get by with 43 cm.
+function rowSpacing(begin,end,low){
+  let r=0;
+  for(let z=begin;z<=end;z+=2)r=Math.max(r,rapids(z));
+  const t=smooth(.15,.5,r);
+  return low?.71-.4*t:.43-.24*t;
+}
+// Each strip is one culling unit and stays below the 16-bit index limit.
+const stripLength=40;
 
 export function createWater(ctx) {
   const {scene, camera, renderer, sim, params, sunDir, reflection, refraction, low} = ctx;
@@ -1621,135 +1302,98 @@ export function createWater(ctx) {
   const surface = surfaceAtlas();
   const wind = makeWind(renderer,low,ctx.software);
   const turn = breeze(params);
-  const shoal = wind.height && !low ? buildShoal() : null;
-  // Only the fine lake grid resolves these transverse wavelengths.
-  const lake=shoal?lakeSwell():null;
-  const crossing=lake&&crossingContact(lake,shoal);
   const packets=makePackets();
   const local = makeWake(renderer, low, sim);
   const field = flowMap(sim, renderer);
-  const volume = low?null:makePoolVolume(sim);
-  const stage=stageProfile(sim);
-  const cloud=createSilt(ctx,surface);
   const froth=frothMap()
   froth.wrapS=froth.wrapT=THREE.RepeatWrapping;
   froth.anisotropy=low?1:2;
+  const span=sim.grid.span.value;
   const uniforms = {
-    ...cloud.uniforms,...lake?.uniforms,
-    ...stones.uniforms, ...stage.uniforms, wavePackets:packets.uniform,rollerPace:packets.pace,
+    ...stones.uniforms, wavePackets:packets.uniform,rollerPace:packets.pace,
     floatPair:{value:new THREE.Vector4(0,-1e4,0,-1e4)},
-    portPlane:{value:new Float32Array(3)},sheetClock:{value:0}, fallLift:{value:new THREE.Vector2()},
-    frothMap:{value:froth},foamHistory:{value:null},foamBand:{value:new THREE.Vector2(-232,192)},
+    portPlane:{value:new Float32Array(3)},
+    frothMap:{value:froth},foamHistory:{value:null},foamBand:{value:new THREE.Vector2(span.x,span.x+span.y)},
     ...THREE.UniformsUtils.merge([THREE.UniformsLib.fog, THREE.UniformsLib.lights]),
     rapidCamera:{value:false},submerged:{value:false},waterline:{value:false},moving: {value: false}, clock: {value: 0}, discharge: {value: params.flow}, mode: {value: 0},
     sunDir: {value: sunDir}, sunWater:ctx.sunWater, atlas: {value: surface},
     windMap: {value: wind.texture}, windForce: {value:1}, windHeight:{value:wind.height||null},
-    shoalMap:{value:shoal?.atlas||null},headSea:turn.headSea,gustClock:turn.gustClock,
+    headSea:turn.headSea,gustClock:turn.gustClock,
     vesselReflection:{value:reflection.vessel||null}, reflectDepth:{value:reflection.depthTexture||null}, mirrorInverse:{value:reflection.fromTexture||new THREE.Matrix4()},
     wakeSurface:{value:null},wakeResolved:{value:false},
     wakeMap:local.map,wakeRegion:local.region,wakeResidual:local.residual,
     wakeDrift:local.drift,wakeAdvection:local.advection,
     deltaGrid: {value: new THREE.Vector2(1 / sim.grid.nx, 1 / sim.grid.nz)},
-    poolVolume:{value:volume?.texture||null},
-    channel: {value:field.channel}, flowTime:field.flowTime, wakeMask: {value: wakeTexture()},
+    channel: {value:field.channel}, flowTime:field.flowTime, wakeMask: {value: wakeTexture(sim.grid)},
     climate:{value:new THREE.Vector4(0,0,1,0)}, motor:{value:false}, hullPose: {value: new THREE.Vector4(1e5,0,0,1)},
-    fallPlane: {value: new THREE.Vector4(center(TOE),.5*(LIP+TOE),level(TOE),DROP)},
     clipPlanes: {value: new THREE.Vector2(camera.near, camera.far)},
     mirrorMatrix: {value: reflection.matrix}, reflection: {value: reflection.texture},
     terrainScale:refraction.terrainScale??{value:1},
     sceneColor: {value: refraction.texture}, sceneDepth: {value: refraction.depthTexture},
-    lipToe: {value: new THREE.Vector2(LIP,TOE)}, ends: {value: new THREE.Vector2(ZMIN,ZMAX)},
-    sillWidth: {value: width(LIP)}
+    span: sim.grid.span
   };
-  const skyline=createSkyline(ctx.forest?.crowns,ctx.landscape?.ledgeAt);
+  const skyline=createSkyline(ctx.forest?.crowns);
   uniforms.skyline=skyline.profile;
   const rain=createRain(ctx,uniforms);
   if(rain.rain)group.add(rain.rain);
   uniforms.rainMap=rain.map;
-  const aeration=makeFoam(ctx,uniforms,volume);
+  const aeration=makeFoam(ctx,uniforms);
   coupleReturn(ctx,uniforms);
   const material = new THREE.ShaderMaterial({
     name: 'Advected river', fog: true, lights: true,
-    uniforms, vertexShader, fragmentShader, defines: {...(aeration?{HISTORY:1}:{}),...(low?{SIMPLE_SHADOW:1}:{}),...(wind.height?{SPECTRAL:1}:{}),...(shoal?{SHOAL:1}:{}),...(volume?{PLUNGE:1}:{}),...(renderer.extensions?.has?.("EXT_color_buffer_float")?{PORT_NORMAL:1}:{})},
+    uniforms, vertexShader, fragmentShader, defines: {...(aeration?{HISTORY:1}:{}),...(low?{SIMPLE_SHADOW:1}:{}),...(wind.height?{SPECTRAL:1}:{}),...(renderer.extensions?.has?.("EXT_color_buffer_float")?{PORT_NORMAL:1}:{})},
     side: THREE.DoubleSide
   });
   // Sample the same filtered depth attachment as trees and granite. On
   // High four bilinear comparisons reproduce the software PCF kernel.
-  const drainTiles=sim.reservoir?outletTiles(low):null;
-  if(sim.reservoir){
-    uniforms.foldPose={value:new THREE.Vector4(0,0,0,0)};
-    uniforms.intakeEye={value:new THREE.Vector4(0,0,0,1)};
-    uniforms.intake={value:new THREE.Vector2(0,0)};
-    uniforms.lakeDrop=sim.reservoir.drop;
-    material.defines.RESERVOIR=1;
-  }
   softenSun(material,ctx.sunDepth,low,true);
   const columns = low ? 58 : 144;
   // Maximum travel from the bounded orbital term in the vertex shader.
-  const reaches = createReachCuller(camera,renderer.domElement,aeration?maxRollerShift:0,sim.reservoir?.limit);
-  const refine=shoal?wakeDetail(group,material):null;
-  let sheet,rapidBed,rapid;
+  const reaches = createReachCuller(camera,renderer.domElement,aeration?maxRollerShift:0);
+  const strips=[];
   const step=low?1.38:1;
-  function append(start, end, spacing, tiles=1) {
-    // Split only the broad, finely tessellated lake. Adjacent tiles
-    // evaluate the exact same full-width column at their shared edge.
-    const span=columns/tiles;
-    for(let first=0;first<columns;first+=span){
-      const detailed=reach(start,end,spacing*step,span,sheetSpacing*step,shoal,first,columns);
-      if(start>=160&&end<=250)refine?.add(detailed,span,first);
-      if(crossing&&start>=160)crossing.add(detailed,span);
-      const segment=new THREE.Mesh(detailed,material);
-      segment.receiveShadow=true;
-      const coarse=low?reach(start,end,spacing*2.22,36,sheetSpacing*1.6):detailed;
-      reaches.add(segment,span,coarse,36);
-      group.add(segment);
-      if(end>=202&&start<=240)drainTiles?.add(segment);
-      if(end===TOE)sheet=segment;
-      if(start===30)rapidBed=detailed;
-    }
+  for(let begin=ZMIN;begin<ZMAX;begin+=stripLength){
+    const end=Math.min(ZMAX,begin+stripLength);
+    const spacing=rowSpacing(begin,end,low);
+    const detailed=reach(begin,end,spacing*step,columns,span);
+    const segment=new THREE.Mesh(detailed,material);
+    segment.receiveShadow=true;
+    const coarse=low?reach(begin,end,spacing*2.22,36,span):detailed;
+    reaches.add(segment,columns,coarse,36);
+    group.add(segment);
+    strips.push({begin,end,geometry:detailed});
   }
-  append(-254, -65, .98);
-  append(-65, LIP, .46);
-  append(LIP, TOE, sheetSpacing);
-  append(TOE, 30, low?.37:.207);
-  append(30, 96, low?.217:.175);
-  append(96, 160, low?.71:.43);
-  if(low)append(160, 328, 1.64);
-  else {
-    append(160, 202, .217, 4);
-    append(202, 250, .331, 3);
-    append(250, 328, 1.10);
-  }
-  const jets = makeJets(uniforms);
-  group.add(jets);
   const crowns=makeCrowns(ctx,uniforms,aeration,group,crestAt);
   scene.add(group);
+  // The underwater view of a rapid builds its volume on the strip under
+  // the eye. Volumes stay cached, since a swimmer drifts back and forth.
+  const volumes=new Map();
+  let rapid=null;
+  function rapidAt(z){
+    const strip=strips.find(s=>z>=s.begin&&z<s.end)??strips[strips.length-1];
+    if(!volumes.has(strip))
+      volumes.set(strip,createRapidVolume(ctx,strip.geometry,columns,uniforms,vertexShader,shared,material.defines));
+    const next=volumes.get(strip);
+    if(rapid&&rapid!==next)rapid.clear();
+    return next;
+  }
   function update(dt,time) {
-    const swirl=sim.reservoir?.swirl;
-    if(drainTiles){
-      uniforms.foldPose.value.set(0,0,0,0);
-      uniforms.intake.value.set(swirl?.clock||0,swirl?.strength||0);
-      if(swirl?.strength>0)uniforms.intakeEye.value.set(swirl.x,swirl.z,swirl.depth,swirl.radius);
-    }
     uniforms.rapidCamera.value=!!ctx.chute;
     uniforms.submerged.value=!!ctx.submerged;
     uniforms.waterline.value=!!ctx.waterline;
     if(ctx.submerged||ctx.waterline){
       const {x,z}=camera.position;
-      skyline.update(x,level(z)+(sim.surging?sim.stage(z):0),z);
+      skyline.update(x,level(z),z);
     }
     uniforms.clipPlanes.value.x=camera.near;
-    stage.update();
     field.upload(params.view==="natural");
     packets.advance(dt,params.flow);
     const back=turn.update(dt);
-    lake?.update(time,back);
     const pair=uniforms.floatPair.value;
     if(ctx.game?.active&&ctx.game.floatPair)pair.copy(ctx.game.floatPair);
     else pair.set(0,-1e4,0,-1e4);
     if (params.view === 'natural'){
       wind.update(time,back);
-      if(camera.position.z<0&&(ctx.submerged||ctx.waterline))volume?.update();
       aeration?.update(dt,time);
     }
     local.update(dt,ctx.game);
@@ -1757,36 +1401,22 @@ export function createWater(ctx) {
     const pixels=screen&&params.view==='natural'?screen.width*screen.height:0;
     uniforms.wakeSurface.value=local.surface(pixels);
     uniforms.wakeResolved.value=uniforms.wakeSurface.value!==local.map.value;
-    cloud.update(dt);
     const pose = uniforms.hullPose.value;
     uniforms.motor.value=Boolean(ctx.game?.active&&ctx.game?.launch);
     if (ctx.game?.active) {
       const {position,rotation} = ctx.game.boat;
       pose.set(position.x,position.z,Math.sin(rotation.y),Math.cos(rotation.y));
     } else pose.x = 1e5;
-    refine?.update(uniforms.motor.value&&params.view==='natural'&&local.region.value.z>0?pose:null);
-    // Submerged rays see the spillways through the water interface.
-    // Only the dry part of the port can see the air geometry directly.
-    jets.visible=params.view==='natural'&&(!ctx.submerged||ctx.waterline);
     if(ctx.portPlane)uniforms.portPlane.value=ctx.portPlane;
     uniforms.clock.value = time;
     uniforms.windForce.value = params.wind ?? 1;
-    // The top and bottom of the sheet do not rise in lockstep. The
-    // upper tributary changes the inlet velocity before the pool fills.
-    const lip=sim.surging?sim.stage(LIP):0;
-    const pool=sim.surging?sim.stage(TOE+1.5):0;
-    const flow=params.flow+(sim.surging?sim.extra(LIP)/60:0);
-    uniforms.fallLift.value.set(lip,pool);
-    uniforms.fallPlane.value.z=level(TOE)+pool;
-    uniforms.fallPlane.value.w=DROP+lip-pool;
-    uniforms.discharge.value=flow;
-    uniforms.sheetClock.value+=dt*(.88+flow*.12);
+    uniforms.discharge.value=params.flow;
     uniforms.climate.value.set(params.warm??0,params.storm??0,params.clarity??1,params.polar?1:0);
     rain.update(dt,time);
     stones.update(dt);
     crowns.update(time);
     if(ctx.chute&&(ctx.waterline||ctx.submerged)){
-      rapid??=createRapidVolume(ctx,rapidBed,columns,uniforms,vertexShader,shared,material.defines);
+      rapid=rapidAt(camera.position.z);
       rapid.update(time);
     }else rapid?.clear();
     uniforms.mode.value = params.view === 'natural' ? 0 : params.view === 'flow' ? 1 : 2;
@@ -1797,11 +1427,7 @@ export function createWater(ctx) {
   }
   function setMoving(moving) {
     uniforms.moving.value = moving;
-    reaches.update(moving,sim.surging,wind.height?(params.wind??1):0);
-    drainTiles?.apply(uniforms.intake.value.y>0);
-    // Flow and bed surveys still draw the complete hydraulic surface.
-    // A mode switch at rest can leave the camera and draw range intact.
-    sheet.visible=uniforms.mode.value!==0 && sheet.geometry.drawRange.count>0;
+    reaches.update(moving,wind.height?(params.wind??1):0);
   }
   // Sample the same moving waves under the boat and at spray takeoff
   // points. The optional lead predicts how far the crest will travel while
@@ -1815,53 +1441,30 @@ export function createWater(ctx) {
     return ((data[4*(a+c)+2]*(1-f)+data[4*(b+c)+2]*f)*(1-g)
       + (data[4*(a+d)+2]*(1-f)+data[4*(b+d)+2]*f)*g)/255
   }
-  function crestAt(x,z,sample,lead=0,fade=shoreGain(x-center(z),width(z),z)){
+  function crestAt(x,z,sample,lead=0,fade=shoreGain(x-center(z),width(z))){
     const t=uniforms.clock.value+lead;
     const swell=textureHeight(x*.023-t*.016,z*.042-t*.034);
     const ripple=textureHeight(x*.053+t*.013,z*.067-t*.087);
     const speed=Math.hypot(sample.vx,sample.vz);
     const energy=smooth(.17,.65,sample.turbulence)*smooth(.48,3.1,speed)*(.43+.84*swell);
-    const packet=fade*(impactHeight(x,z,t,uniforms.discharge.value)
-      + (energy>.0001?energy*packets.height(x,z,swell,lead):0));
-    const head=aeration&&z<149?(low?.82:1)*rollerHead(sample.wave+packet,energy*fade):0;
+    const packet=fade*(energy>.0001?energy*packets.height(x,z,swell,lead):0);
+    const head=aeration?(low?.82:1)*rollerHead(sample.wave+packet,energy*fade):0;
     return fade*(.038+.21*sample.turbulence)*(swell+ripple-1)+packet+head;
   }
-  const shoalPair=[0,1,0,0],slope=[0,0],pitch=[0,0];
-  const lakeOrbit=shoal&&wind.height.image.width===128;
-  function primaryAt(x,z,t,back,strength=1,cell){
-    const weight=lakeOrbit&&z>160&&z<250?smooth(160,165,z)*(1-smooth(247,250,z)):0;
-    if(shoal)shoal.sample(x,z,shoalPair,back,null,weight>0);
-    const px=x+windX*shoalPair[0],pz=z+windZ*shoalPair[0];
-    const gain=shoalPair[1];
-    if(!weight)return .88*gain*wind.heightAt(px,pz,0,t,back);
-    // The shader shifts a vertex by .154 * 2.2 * strength * gain
-    // times the local gradient. Invert once at the contact, including
-    // the shoaling map's chain rule. Only the primary wave is corrected.
-    const h=wind.heightAt(px,pz,0,t,back,slope,cell);
-    const proj=slope[0]*windX+slope[1]*windZ;
-    const dx=slope[0]+proj*shoalPair[2],dz=slope[1]+proj*shoalPair[3];
-    const shift=.154*2.2*strength*gain*smooth(148,173,z)*(dx*dx+dz*dz);
-    const original=weight<1?wind.heightAt(px,pz,0,t,back):0;
-    return .88*gain*((1-weight)*original+weight*(h-shift));
-  }
   function surfaceAt(x,z,s=sim.sample(x,z,probe,true),lead=0){
-    const dx=x-center(z),half=width(z),fade=shoreGain(dx,half,z);
-    const base=crestAt(x,z,s,lead,fade)+sinkHeight(x,z,sim.reservoir?.swirl);
+    const dx=x-center(z),half=width(z),fade=shoreGain(dx,half);
+    const base=crestAt(x,z,s,lead,fade);
     if(params.wind===0||fade===0)return base;
     const t=uniforms.clock.value+lead;
     const back=turn.at(lead);
     const strength=fade*(params.wind??1)*(1-.72*s.turbulence);
-    const cross=crossing&&z>160?crossing.heightAt(x,z,t,back,
-      ctx.game?.active&&ctx.game.launch?refine.blend(x,z):0,lakeOrbit&&z<250?pitch:null):0;
-    const w=wind.heightAt ? primaryAt(x,z,t,back,strength,pitch)
+    const w=wind.heightAt ? .88*wind.heightAt(x,z,0,t,back)
       : gravityHeight(x,z,t,back)*(.68+.57*textureHeight(x*.023-t*.016,z*.042-t*.034));
-    const lap=shoal?swashHeight(z,dx,half,t,back):0;
-    return base+(w+cross+lap)*strength;
+    return base+w*strength;
   }
   function clearFoam(){rapid?.clear();aeration?.clear();crowns.clear();}
   function invalidate(){
     field.invalidate();
-    volume?.invalidate();
     wind.invalidate?.();
     clearFoam();
     local.update(0); // Drop the lost wake textures, keep the boat.
@@ -1870,9 +1473,8 @@ export function createWater(ctx) {
   // guard before the stage asks. Include the launch refinement, which
   // shares this material but has independent visibility.
   const reflects=mesh=>mesh.visible&&mesh.material===material;
-  return {group,get mirrorVisible(){return group.children.some(reflects);},get rapids(){return ctx.chute?rapid:null;},volume,update,setMoving,invalidate,splash:stones.splash,clearStones:stones.clear, atlas:surface, wind, shoal, lake, crossing, headSea:turn.headSea, cloud, primaryAt, surfaceAt, crestAt, refine, packetUniform:packets.uniform,
-          stir:(...args)=>stirPatch(sim,...args),
-          wakeMap:local.map, wakeRegion:local.region, wakeResidual:local.residual, hullPose:uniforms.hullPose, foldPose:uniforms.foldPose,
+  return {group,get mirrorVisible(){return group.children.some(reflects);},get rapids(){return ctx.chute?rapid:null;},update,setMoving,invalidate,splash:stones.splash,clearStones:stones.clear, atlas:surface, wind, headSea:turn.headSea, surfaceAt, crestAt, packetUniform:packets.uniform,
+          wakeMap:local.map, wakeRegion:local.region, wakeResidual:local.residual, hullPose:uniforms.hullPose,
           motor:uniforms.motor,discharge:uniforms.discharge,inspectWake:local.inspect,
           inspectFoam:aeration?.inspect, clearFoam};
 }

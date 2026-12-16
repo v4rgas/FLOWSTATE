@@ -1,18 +1,13 @@
 import {createRapidBubbles} from './rapid-bubbles.js';
-import {rapidPort} from './rapid-volume.js';
-import {createPocketNoise} from './plume-noise.js';
+import {rapidPort,datumRows} from './rapid-volume.js';
 import {portClip} from './waterline.js';
 import {skylineGLSL} from './snell.js';
-import {createBubbleSwarm} from './bubble-swarm.js';
-import {createPlumeOptics,plumeResolveGLSL} from './plume-optics.js';
+import {createRapidOptics,rapidResolveGLSL} from './rapid-optics.js';
 import {renderTarget} from './targets.js';
 import {wakeCoordGLSL} from './wake.js';
 import {hullLightGLSL} from './hull-light.js';
 import {causticGLSL} from './caustics.js';
-import {shoalLookupGLSL} from './shoal.js';
-import {clearWaterGLSL} from './lake-optics.js';
-import {siltGLSL,siltDiveGLSL} from './silt.js';
-// Lake optics. A ray reaching the interface from below has a restricted
+// River optics. A ray reaching the interface from below has a restricted
 // escape cone. In the remaining solid angle it sees the reflected bed.
 import * as T from '../node_modules/three/build/three.module.js';
 import {level,smooth} from './world.js';
@@ -45,7 +40,6 @@ export const windowGLSL=/* glsl */`
       vec3 valley=valleyRim(ray,align,smoothstep(.18,.82,light));
       outside=mix(valley,outside,trust);
     }
-    if(vWorld.z<0.)outside=sheetAlongRay(outside,ray,true);
     return outside;
   }
   vec3 underWindow(vec3 I,vec3 N,vec4 trail,float light,vec4 churn,float depth){
@@ -93,7 +87,7 @@ export const windowGLSL=/* glsl */`
     // beam. Within the window it breaks up along individual wave facets.
     float flash=saturate(dot(I,-refract(-sunDir,N,.7502)));
     float silver=pow(back,10.)*(.106+.77*pow(1.-ct,2.))+.33*pow(flash,114.);
-    float shaft=mix(.42,.85,smoothstep(-5.,55.,vWorld.z))*(1.-.94*climate.y);
+    float shaft=.85*(1.-.94*climate.y);
     col+=light*vec3(1.01,.969,.655)*silver*mix(.32,1.18,smoothstep(.45,.81,c))*shaft;
     // From below the trapped air on the prop and blade trails reflects
     // light into a diffuse sheet which breaks as waves disperse.
@@ -114,12 +108,6 @@ export const windowGLSL=/* glsl */`
       bubbles*=vec3(.784,.924,1.08);
       churn.r=smoothstep(.06,.87,churn.r+.32*churn.g+.46*(edgeFilm.g-.51));
     }
-    if(vWorld.z< -10.){
-      // The mirrored ceiling stays dark outside Snell's window.
-      // Aerated patches scatter a soft return down through the pool.
-      col*=mix(vec3(1.),vec3(.19,.34,.41),f);
-      bubbles*=vec3(.49,.62,.77);
-    }
     return mix(col,bubbles,max(.67*churn.r,wash*.96));
   }
 `;
@@ -138,11 +126,11 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
   const u={
     inRapids:{value:false},rapidFrame:{value:new T.Vector4()},rapidSize:{value:new T.Vector4()},
     rapidTop:{value:null},rapidAir:{value:null},rapidWater:{value:null},
-    portPlane:{value:new Float32Array(3)},plumeMap:{value:null},inPool:{value:false},volumeReady:{value:false},poolVolume:{value:null},flowTime:{value:1},
+    portPlane:{value:new Float32Array(3)},plumeMap:{value:null},rapidLevels:{value:new Float32Array(datumRows)},
     wake:{value:null},wakeRegion:{value:null},wakeResidual:{value:null},hullPose:{value:null},motor:{value:false},
     inputColor:{value:frame.texture},depthMap:{value:frame.depthTexture},wind:{value:null},
     focusMap:{value:focus.texture},waterline:{value:false},airView:{value:frame.texture},
-    siltGrain:{value:null},siltMap:{value:null},siltRegion:{value:new T.Vector4()},siltBounds:{value:null},siltGain:{value:null},
+    atlas:{value:null},
     inversePV:{value:inverse},eye:{value:null},sunDir:{value:null},drift:{value:new T.Vector2()},
     surface:{value:0},clock:{value:0},clarity:{value:1},light:{value:1},
     windScale:{value:1},force:{value:1},sediment:{value:0},shelf:{value:0}
@@ -163,15 +151,12 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
     uniform bool waterline;
     ${wakeCoordGLSL}
     ${hullLightGLSL}
-    ${siltGLSL}
     uniform vec3 eye,sunDir;
     uniform vec2 drift;
     uniform mat4 inversePV;
     uniform float surface,clock,clarity,light,windScale,force,sediment,shelf;
-    ${clearWaterGLSL}
-    ${siltDiveGLSL}
     ${rapidPort}
-    ${plumeResolveGLSL}
+    ${rapidResolveGLSL}
     ${portClip}
     // Project the whole underwater view segment along the refracted sun
     // onto the deck. Clip it to the elliptical hull in boat coordinates.
@@ -190,14 +175,6 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
       float cover=saturate(u+halfChord)-saturate(u-halfChord);
       return 1.-.876*cover*smoothstep(-.18,.43,h);
     }
-    #ifndef ECONOMY
-      #define SOLAR_SHOAL
-      ${shoalLookupGLSL}
-      vec4 solarShoal(vec2 source){
-        if(inRapids||source.y<148.||windScale>.3)return vec4(0.,0.,0.,1.);
-        return textureLod(rapidTop,shoalUV(source),0.);
-      }
-    #endif
     ${causticGLSL}
     // Suspended flecks, stratified in 3-D. Ray to cell-centre distance
     // keeps them fixed in the water as the camera moves.
@@ -266,13 +243,12 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
       vec3 extinction=(vec3(.336,.146,.112)+vec3(.215,.411,.603)*sediment)*turbidity;
 
       float point=.5+.5*ray.y;
-      // Over the drop-off, the far side of the lens sees mostly dark
-      // blue-green water. Warmth comes from the gravel along short rays.
-      // The river mouth supplies a little yellow-green diffuse return.
+      // The far side of the lens sees dark blue-green water. Warmth
+      // comes from the gravel along short rays, and the moving river
+      // carries a little yellow-green diffuse return.
       vec3 ambient=mix(vec3(.0014,.017,.028),vec3(.006,.074,.094),point*point);
-      float inlet=1.-smoothstep(164.,196.,eye.z);
-      ambient+=vec3(.005,.013,.002)*(.5+.7*point)*inlet;
-      extinction*=mix(vec3(1.),vec3(.925,1.03,1.21),inlet);
+      ambient+=vec3(.005,.013,.002)*(.5+.7*point);
+      extinction*=vec3(.925,1.03,1.21);
       ambient=mix(ambient,vec3(.136,.116,.054),sediment);
       ambient*=.41+.59*light;
       float shafts=.0,air=.0;
@@ -323,12 +299,6 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
       // between the visible point and the lens and must vanish at contact.
       vec3 tau=extinction*(depth+h*.593+1.35*distant);
       vec3 beta=mix(extinction,vec3(.208*turbidity),.40*(1.-sediment));
-      float settled=smoothstep(187.,208.,eye.z)*(1.-sediment);
-      if(settled>0.){
-        float incoming=h*mix(1.193,1./sunRay.y,light);
-        tau=mix(tau,lakeOpticalDepth(depth,incoming,h)*turbidity,settled);
-        beta=mix(beta,lakeExtinction*turbidity,settled);
-      }
       vec3 T=exp(-tau);
       vec3 veil=1.-exp(-beta*depth);
       // Opaque nearby silhouettes occlude the last part of the light shaft.
@@ -338,9 +308,8 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
       float exposure=light*smoothstep(.095,.73,start)*(1.-.77*sediment);
       float skin=(raw.a<.6?1.:0.)*smoothstep(.05,.76,ray.y);
       float bounce=mix(.26,1.43,shelf)*(1.-.36*smoothstep(2.,11.,depth));
-      // The mirrored lake bed already carries the shelf colour. A
-      // transmitted sky ray arrives from above without touching sand.
-      if(!inPool&&!inRapids)bounce*=1.-.90*skin;
+      // A transmitted sky ray arrives from above without touching sand.
+      if(!inRapids)bounce*=1.-.90*skin;
       vec3 tint=mix(vec3(1.),vec3(1.34,1.103,.721),bounce*exposure);
       // Relative Henyey-Greenstein lobe with g=.575. Reuse the measured
       // light shafts along this ray so depth silhouettes stay intact.
@@ -352,18 +321,12 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
       vec3 result=base*T*mix(vec3(1.),tint,.74)+scatter*tint*veil*(1.-.39*body)
         +broad*exposure*(.17+.83*lit)*(1.-exp(-min(11.,depth)*.264));
       result*=1.+(.473+.34*skin)*exposure;
-      result=suspendedLight(result,eye,ray,start,depth,light);
       result=mix(result,vec3(.224,.335,.332),1.-exp(-.276*air*travel));
       if(inRapids){
         // White water limits visibility even outside individual tongues
         // of air. Keep the gravel warm at contact, cooler in the distance.
         vec3 deep=vec3(.002,.078,.088)*(.31+.69*light);
         result=mix(deep,result*vec3(.56,.74,.913),exp(-vec3(.33,.26,.23)*depth));
-        result=resolvePlume(result,z);
-      }
-      if(inPool){
-        float sheltered=1.-smoothstep(-30.,-17.,eye.z);
-        result*=mix(vec3(1.),vec3(.38,.43,.46),sheltered);
         result=resolvePlume(result,z);
       }
       #ifndef ECONOMY
@@ -375,34 +338,24 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
   `,u);
   mesh.material.name='Underwater optics';
   if(low)mesh.material.defines.ECONOMY=1;
-  let swarm,plume,rapidPlume,rapidSwarm;
+  let rapidPlume,rapidSwarm;
   function process(ctx,pv,t,airView=frame.texture){
     const {camera,params,water,sim}=ctx;
     const result=spare?spare():own;
     result.setSize(frame.width,frame.height);
     u.eye.value=camera.position;
-    u.inPool.value=camera.position.z<0;
     const rapid=water.rapids;
     u.inRapids.value=!!rapid;
-    // The lens sees either the rapid surface or the lake. Reuse this
-    // sampler for the lake's stationary incident wave chart.
-    u.rapidTop.value=rapid?rapid.u.rapidTop.value:water.shoal?.atlas??null;
     if(rapid){
+      u.rapidTop.value=rapid.u.rapidTop.value;
       u.rapidFrame.value=rapid.u.rapidFrame.value;
+      u.rapidLevels.value=rapid.u.rapidLevels.value;
       u.rapidSize.value=rapid.u.rapidSize.value;
       u.rapidAir.value=rapid.u.rapidAir.value;
       u.rapidWater.value=rapid.u.rapidWater.value;
     }
-    u.volumeReady.value=!!water.volume;
-    u.poolVolume.value=water.volume?.texture||null;
-    u.flowTime.value=water.volume?sim.flowHistory().fraction:1;
     u.airView.value=airView;
-    const field=water.cloud.uniforms;
-    u.siltGrain.value=water.atlas;
-    u.siltMap.value=field.siltMap.value;
-    u.siltRegion.value=field.siltRegion.value;
-    u.siltBounds.value=field.siltBounds.value;
-    u.siltGain.value=field.siltGain.value;
+    u.atlas.value=water.atlas;
     u.waterline.value=!!ctx.waterline;
     if(ctx.portPlane)u.portPlane.value=ctx.portPlane;
     u.wake.value=water.wakeMap.value;
@@ -413,7 +366,7 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
     u.sunDir.value=ctx.sunDir;
     u.wind.value=water.wind.texture;
     u.windScale.value=water.wind.height?1/5.82:1/2.1;
-    u.surface.value=level(camera.position.z)+(sim.surging?sim.stage(camera.position.z):0);
+    u.surface.value=level(camera.position.z);
     u.force.value=params.wind??1;
     u.clock.value=t;
     u.light.value=1-.73*(params.storm??0)-.18*(params.warm??0);
@@ -445,19 +398,11 @@ export function createDive(frame,pass,target,draw,low,renderer,spare){
     u.sediment.value=T.MathUtils.smoothstep(s.turbidity,.105,.55);
     inverse.copy(pv).invert();
     draw(gather,focus);
-    if(u.inPool.value){
-      plume??=createPlumeOptics(pass,target,draw,low,u,false,createPocketNoise());
-      plume(frame.width,frame.height);
-    }
     if(rapid){
-      rapidPlume??=createPlumeOptics(pass,target,draw,low,u,true);
+      rapidPlume??=createRapidOptics(pass,target,draw,low,u);
       rapidPlume(frame.width,frame.height);
     }
     draw(mesh,result);
-    if(u.inPool.value){
-      swarm??=createBubbleSwarm(renderer,pass,draw,u,low);
-      swarm(ctx,pv,t,result);
-    }
     if(rapid){
       rapidSwarm??=createRapidBubbles(renderer,pass,draw,u,low);
       rapidSwarm(ctx,pv,t,result);

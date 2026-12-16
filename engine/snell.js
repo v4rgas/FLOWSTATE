@@ -1,11 +1,9 @@
 // A compact elevation profile of the actual valley in refracted directions.
-// Each bin stores the sine of elevation for the crown and the rock wall
-// separately. Pack two directions per vec4 for WebGL 2 devices.
+// Each bin stores the sine of elevation of the highest crown in its even
+// slot. Pack two directions per vec4 for WebGL 2 devices.
 const bins=128,angle=bins/(2*Math.PI);
-const ux=Float32Array.from({length:bins},(_,i)=>Math.sin(i/angle));
-const uz=Float32Array.from({length:bins},(_,i)=>Math.cos(i/angle));
 
-export function createSkyline(crowns=[],ledgeAt){
+export function createSkyline(crowns=[]){
   const data=new Float32Array(2*bins);
   const profile={value:data};
   let px=Infinity,py,pz;
@@ -27,17 +25,6 @@ export function createSkyline(crowns=[],ledgeAt){
         data[k]=Math.max(data[k],tip/Math.sqrt(tip*tip+d));
       }
     }
-    // The collision survey stores the upper envelope of the triangles
-    // around the lip. Cast radial lines through it only in the pool.
-    if(z<0&&ledgeAt)for(let i=0;i<bins;i++){
-      let slope=0;
-      for(let t=.76;t<43.;t+=.42+.061*t){
-        const v=z+t*uz[i];
-        if(v< -50||v> -22&&uz[i]>=0)break;
-        slope=Math.max(slope,(ledgeAt(x+t*ux[i],v)-y)/t);
-      }
-      data[2*i+1]=slope/Math.sqrt(1+slope*slope);
-    }
   }
   return {update,profile};
 }
@@ -57,25 +44,21 @@ export const skylineGLSL=/* glsl */`
     int index=int(angle);
     vec2 limit=mix(silhouette(index),silhouette(index+1),fract(angle));
     // Re-use the two bands of the surface atlas for fine needles and
-    // larger lobes. Vertical marks cover the bare gaps in the granite.
+    // larger lobes.
     vec2 uv=az*vec2(.54,.69)+vec2(ray.y*.07,ray.y*.82);
     vec4 branch=textureLod(atlas,uv,.32);
     vec4 leaves=textureLod(atlas,uv*vec2(4.2,6.73),1.29);
     float edge=limit.x-ray.y+.113*(branch.b-.5)+.121*(leaves.b-.5)+.052*(leaves.r-.5);
     float crown=smoothstep(-.007,.014,edge);
-    float wall=limit.y-ray.y+.042*(branch.b-.5);
-    float stone=smoothstep(-.026,.014,wall);
     float mountain=1.-smoothstep(.19,.29,ray.y-.084*(branch.g-.5));
     float uplight=.42+.72*saturate(.16-dot(az,sunDir.xz));
-    float fissure=smoothstep(.22,.82,branch.g+.37*(leaves.b-.5));
     float leaf=smoothstep(.24,.81,leaves.r+.59*(branch.r-.5));
-    vec3 granite=mix(vec3(.017,.024,.032),vec3(.105,.111,.104),fissure);
     vec3 pine=mix(vec3(.008,.019,.015),vec3(.075,.111,.05),leaf);
     pine*=.56+1.48*branch.b;
     float distant=1.-smoothstep(.22,.62,limit.x);
     vec3 ridge=vec3(.093,.129,.165)*(.55+.93*branch.g);
     pine=mix(pine,ridge,.52*distant);
-    vec3 cover=mix(mix(ridge,pine,crown),granite,stone);
+    vec3 cover=mix(ridge,pine,crown);
     cover*=.55+.72*uplight*(1.-.85*climate.y);
     vec3 sky=mix(vec3(.254,.348,.487),vec3(.042,.099,.238),smoothstep(.15,.78,ray.y));
     // Off-screen exit rays use a compact clear-sky fit to the dusk
@@ -88,6 +71,6 @@ export const skylineGLSL=/* glsl */`
     sky=mix(sky,vec3(.121,.172,.193),climate.y);
     vec3 tint=mix(vec3(1.,.942,.81),vec3(1.,.543,.251),climate.x);
     sky+=tint*sunlight*(.62*pow(face,114.)+8.6*pow(face,9200.))*(1.-.99*climate.y);
-    return mix(sky,cover,max(mountain,max(crown,stone)));
+    return mix(sky,cover,max(mountain,crown));
   }
 `;

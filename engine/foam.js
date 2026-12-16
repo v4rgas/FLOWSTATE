@@ -1,32 +1,24 @@
-import {poolVolumeGLSL,poolExit} from './pool-volume.js';
-import {poolGrid} from './plunge.js';
 import {flowGLSL} from './flow-map.js';
 import {renderTarget} from './targets.js';
 // Persistent sub-cell water detail on the moving river. Transport of froth,
 // entrained air and small-amplitude relief takes place on a finer grid than
 // the sediment solver. The foam has no mass feedback into that solver.
 import * as T from '../node_modules/three/build/three.module.js';
-import {rockWakeGLSL} from './river-level.js';
 import {breakingGLSL} from './breaking.js';
 import {rollerGLSL} from './rollers.js';
-import {ZMIN,ZMAX,center,width,level,smooth} from './world.js';
+import {center,width,level,smooth} from './world.js';
 
-const end=160,extent=end-ZMIN;
 const c=.94,tick=1/60;
 // Undo part of the variance introduced by a bilinear departure sample.
 // Coefficients up to 1/2 contract every constant-velocity Fourier mode.
 export const filmRestore=.44,airRestore=.53*filmRestore;
 
-// Same grid and cavity model as poolAir in plunge.js. Convert the top
-// layer's gas loading to its equivalent volume at atmospheric pressure.
-const inletSpeed=Math.sqrt(9.81*poolGrid.dx).toFixed(4);
-const halfLayer=.5*poolGrid.dy;
-const travelLimit=(halfLayer/poolGrid.dx)**2;
-const arrivals=(.75*230*(1+1000*9.81*halfLayer/101325)/12.8).toFixed(1);
-
-export function makeFoam(ctx,uniforms,volume){
+export function makeFoam(ctx,uniforms){
   const {renderer,low}=ctx;
-  const nx=low?96:240,nz=low?1440:2880,reach=low?59:96;
+  // The texture shares the hydraulic grid's v coordinate. Economy keeps
+  // 4 rows per metre, High 8, capped by the texture size limit.
+  const {x:ZMIN,y:extent}=ctx.sim.grid.span.value,end=ZMIN+extent;
+  const nx=low?96:240,nz=Math.min(8192,Math.round(extent*(low?4:8))),reach=low?59:96;
   if(!renderer.setRenderTarget || !renderer.extensions.has('EXT_color_buffer_float'))return null;
   function target(){
     const t=renderTarget(renderer,nx,nz,{depthBuffer:false,type:T.HalfFloatType,count:low?1:2});
@@ -53,22 +45,18 @@ export function makeFoam(ctx,uniforms,volume){
   const older=packets.slice(),sample=packets.slice();
   const wavePackets={value:sample},peak={value:0};
   const material=new T.ShaderMaterial({
-    defines:low?{ECONOMY:1}:volume?{PLUNGE:1}:{},
+    defines:low?{ECONOMY:1}:{},
     uniforms:{wavePackets,peak,eddyState,floatPair:uniforms.floatPair,previous,stepSize:step,clock,reset,rowLimits,section:{value:param},
-      poolVolume:uniforms.poolVolume,channel:uniforms.channel,flowTime:uniforms.flowTime,wakeMask:uniforms.wakeMask,
+      channel:uniforms.channel,flowTime:uniforms.flowTime,wakeMask:uniforms.wakeMask,
       atlas:uniforms.atlas,frothMap:uniforms.frothMap},
     depthWrite:false,depthTest:false,
     vertexShader:'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader:`
       varying vec2 v;
       ${rollerGLSL}
-      ${rockWakeGLSL}
       ${breakingGLSL}
       uniform sampler2D previous,wakeMask,atlas,frothMap;
       ${flowGLSL}
-      #ifdef PLUNGE
-        ${poolVolumeGLSL}
-      #endif
       uniform highp sampler2D section;
       #ifndef ECONOMY
         uniform highp sampler2D eddyState;
@@ -81,7 +69,6 @@ export function makeFoam(ctx,uniforms,volume){
       const vec2 pixel=vec2(1./${nx}.,1./${nz}.);
       const float dz=${extent.toFixed(1)}/${nz}.;
       const float meters=${extent.toFixed(1)};
-      const float ratio=meters/${(ZMAX-ZMIN).toFixed(1)};
       const float waveSpeed=${c};
       void main(){
         #ifndef ECONOMY
@@ -93,7 +80,7 @@ export function makeFoam(ctx,uniforms,volume){
           gl_FragColor=vec4(0.);
           return;
         }
-        vec2 uv0=vec2(v.x,v.y*ratio);
+        vec2 uv0=v;
         vec4 flow=flowAt(uv0);
         float tke=flow.w;
         vec4 load=loadAt(uv0);
@@ -108,46 +95,7 @@ export function makeFoam(ctx,uniforms,volume){
         vec2 vortices=vec2(gust.g-.5,.5-gust.r)*vec2(1.27,1.10)*tke;
         float bend=xs.z+xs.w*u;
         vec2 halfStep=v-.5*stepSize*vec2((flow.x-bend*flow.y)/max(2.,2.*xs.y),flow.y/meters);
-        vec2 vel=flowAt(vec2(halfStep.x,halfStep.y*ratio)).xy+vortices;
-        vec4 pool=plungePool(s,load.a,gust.rgb);
-        vec2 seeding=s;
-        #ifdef PLUNGE
-          // The section texture already contains the projected top
-          // current. Remove the matching fraction of analytic push.
-          // Rising plumes burst at the interface and feed the old film.
-          float emerging=0.,cloud=0.;
-          vec2 cell=poolUV(s);
-          if(cell.y>0. && cell.y<1.){
-            float weight=poolWeight(cell)*smoothstep(.10,.43,load.g);
-            pool.xy*=1.-weight;
-            vec4 stream=poolSkin(cell,flowTime);
-            // Exclude the connected cavity under a descending inlet.
-            // The top cell averages the velocities of both faces.
-            vec4 gas=poolJet(cell,0.,flowTime);
-            float inlet=clamp((stream.w-2.*gas.y)/${inletSpeed},0.,1.);
-            float down=max(0.,-gas.y);
-            float cavity=.18*inlet*down*down/(down*down+${(9.81*poolGrid.dy).toFixed(4)});
-            float a=max(0.,(gas.a-cavity)/(1.-cavity));
-            // Projected bubble area per 1/12.8 s of film renewal.
-            // Both classes have slip/radius near 230 per s. Multiplying
-            // gas per water volume a/(1-a) by hindered slip sqrt(1-a)
-            // gives a/sqrt(1-a) before accounting for overlap.
-            float voids=1.-exp(-${arrivals}*a*inversesqrt(max(.05,1.-a)));
-            // Sample the breakup pattern upstream where these bubbles
-            // rose from. Trace from half a layer down at the large bubble
-            // slip speed, limiting horizontal travel to one pool cell.
-            float rise=.23+max(0.,stream.w);
-            float travel=inversesqrt(rise*rise+${travelLimit.toFixed(4)}*dot(gas.xz,gas.xz));
-            seeding-=weight*${halfLayer}*travel*gas.xz;
-            float boils=smoothstep(.025,.61,stream.w);
-            // The submerged light return can persist through a lull in
-            // upwelling. Only a fraction of that cloud makes bubble film.
-            cloud=weight*voids;
-            emerging=cloud*(.097+.77*boils);
-            pool.w=mix(pool.w,max(.38*pool.w,voids*(.39+.38*boils)),weight);
-          }
-        #endif
-        vel+=pool.xy*wet;
+        vec2 vel=flowAt(halfStep).xy+vortices;
         // A moored float turns the surface flow around its sides.
         // Potential flow around a circular cylinder cancels the normal
         // component at the shell. Blend back to the river within 76 cm.
@@ -165,13 +113,13 @@ export function makeFoam(ctx,uniforms,volume){
           }
         }
         vec2 back=v-stepSize*vec2((vel.x-bend*vel.y)/(2.*xs.y),vel.y/meters);
-        // Check the actual departure point, including the plunge current.
+        // Check the actual departure point.
         // New or uncovered rows take the same local seed as a fresh solve.
         bool seed=reset||back.y<rowLimits.x||back.y>rowLimits.y;
         vec4 prior=seed?vec4(0.):texture2D(previous,back);
-        vec2 wake=rockWake(texture2D(wakeMask,uv0+(gust.rg-.5)*vec2(.015,.00087)),load.a);
+        vec2 wake=texture2D(wakeMask,uv0+(gust.rg-.5)*vec2(.015,.00087)).rg;
         float speed=length(vel);
-        vec4 noise=texture2D(frothMap,vec2(.211,.154)*seeding-.16*clock*vec2(.37,1.7)+.083*gust.rg);
+        vec4 noise=texture2D(frothMap,vec2(.211,.154)*s-.16*clock*vec2(.37,1.7)+.083*gust.rg);
         float strength=smoothstep(.17,.71,tke)*smoothstep(.46,3.35,speed);
         vec3 rolling=vec3(0.);
         if(strength>.001){
@@ -187,8 +135,7 @@ export function makeFoam(ctx,uniforms,volume){
         float front=spilling(-dot(rolling.xy,vel)/(speed+.1),prior.a,gust.b);
         float jump=smoothstep(.045,.267,crest)*strength;
         float ejection=max(wake.g*.45,wake.r*.89)*smoothstep(.11,1.8,speed);
-        float impact=pool.z*(.77+.42*gust.b);
-        float fold=max(max(impact,.81*collar),max(ejection,jump*(.29+.88*front)));
+        float fold=max(.81*collar,max(ejection,jump*(.29+.88*front)));
         if(seed) {
           float film=max(fold*.77,load.r*(.16+.44*noise.r));
           gl_FragColor=vec4(clamp(film*wet,0.,1.),clamp(.64*load.r*wet,0.,1.),0.,0.);
@@ -204,10 +151,9 @@ export function makeFoam(ctx,uniforms,volume){
         float limit=.81/(stepSize*stepSize*(1./(dx*dx)+1./(dz*dz)));
         float c2=min(waveSpeed*waveSpeed,limit);
         float impulse=(noise.r-.5)*(.73*strength+fold*1.61)+.656*fold*(noise.b-.5);
-        impulse+=pool.w*(1.38*(noise.g-.5)+1.08*(gust.b-.5));
         float accel=c2*lap+impulse*13.7-54.*prior.b;
         float exchange=0.;
-        float activeJet=smoothstep(.16,.29,load.g)*min(1.,strength+ejection+pool.w);
+        float activeJet=smoothstep(.16,.29,load.g)*min(1.,strength+ejection);
         #ifndef ECONOMY
           // A thin layer rides the bulk current. Its transverse and
           // downstream velocities live on left and upstream faces (m/s).
@@ -268,17 +214,12 @@ export function makeFoam(ctx,uniforms,volume){
         float ridge=smoothstep(.012,.058,prior.b)*smoothstep(.28,3.,-lap);
         breaking+=.35*activeJet*ridge;
         float birth=smoothstep(.16,.88,breaking+strength*(noise.r-.4)*.41);
-        float returnAir=pool.w*(.42+.41*noise.g);
-        float entrain=min(1.,max(max(max(pool.z,returnAir),.74*jump),max(.42*tke*tke,fold)));
-        #ifdef PLUNGE
-          birth=max(birth,emerging*smoothstep(.18,.82,noise.g+.33*(gust.b-.5)));
-          entrain=max(entrain,cloud);
-        #endif
+        float entrain=min(1.,max(.74*jump,max(.42*tke*tke,fold)));
         // For a surface film, convergence packs bubbles into the open
         // fraction. The material rise of a short wave estimates its
         // convergence. Surface boils clear their centres and gather
         // bubbles along the moving rims already stored in atlas alpha.
-        float mobile=strength*smoothstep(.16,.28,load.g)*(1.-max(pool.z,pool.w));
+        float mobile=strength*smoothstep(.16,.28,load.g);
         #ifdef ECONOMY
           float strain=10.*(surface-prior.b)+stepSize*22.*(.43-gust.a);
         #else
@@ -291,7 +232,7 @@ export function makeFoam(ctx,uniforms,volume){
         #endif
         // Fine bubbles survive longer on the outward, aerated flow at
         // the foot of the falls. Resume normal decay outside its fans.
-        float film=packedFilm*exp(-stepSize*(.93+.87*noise.b)*(1.-.76*pool.w));
+        float film=packedFilm*exp(-stepSize*(.93+.87*noise.b));
         film+=(1.-film)*(1.-exp(-stepSize*12.8*birth));
         float air=mix(prior.y,.25*(left.g+right.g+above.g+below.g),.14);
         // A dense newly entrained pocket contains larger, faster-rising
@@ -308,34 +249,6 @@ export function makeFoam(ctx,uniforms,volume){
   const plane=new T.Mesh(new T.PlaneGeometry(2,2),material),camera=new T.Camera();
   plane.frustumCulled=false;
   const ray=new T.Vector3();
-  function lakeOnly(){
-    const view=ctx.camera;
-    if(!view?.isPerspectiveCamera)return false;
-    // Water updates before the first draw. Include parent transforms,
-    // projection offsets and roll, and pad for stage.js subpixel jitter.
-    view.updateWorldMatrix(true,false);
-    const eye=view.matrixWorld.elements,z=eye[14];
-    // detail() and its last derivative tap fade out by z=158.925 m on High and 159.05 m on Economy.
-    // Leave extra room for wave displacement and mesh interpolation.
-    if(!(z>end+2))return false;
-    const sx=1+1/(renderer.domElement?.width||100);
-    const sy=1+1/(renderer.domElement?.height||100);
-    for(let i=0;i<4;i++){
-      ray.set(i&1?sx:-sx,i&2?sy:-sy,0)
-        .applyMatrix4(view.projectionMatrixInverse).transformDirection(view.matrixWorld);
-      if(!(ray.z>.01)){
-        // The channel may be in frame. Retain a distant LOD for low
-        // chase views only. Estimate the inlet-to-horizon separation
-        // as a fraction of frame height, allowing at most 6 percent.
-        const game=ctx.game,scale=view.projectionMatrix.elements[5];
-        if(!(game?.active&&game.lake&&game.boat.position.z>193&&z>193&&scale>0&&scale<=2.05))return false;
-        const inlet=level(end)+(ctx.sim?.stage?.(end)??0);
-        return Math.abs(eye[13]-inlet)*scale*.5<.06*(z-end);
-      }
-    }
-    // Every point in the padded perspective cone is downstream.
-    return true;
-  }
   // Keep a band around a low eye. The surface shader reaches
   // full weight 32 m inside each edge and zero 12 m inside. Keep the
   // virtual edges continuous even as the real rows clip to the texture.
@@ -391,10 +304,7 @@ export function makeFoam(ctx,uniforms,volume){
   function update(dt,time){
     if(!fresh&&time===lastClock)return;
     if(time<lastClock)clear();
-    if(lakeOnly()){
-      if(!fresh)return;
-      dt=0; // Always bind a seeded texture, including an explicit clear.
-    }else if(time-lastClock>.163)clear();
+    if(time-lastClock>.163)clear();
     else if(!fresh)dt=Math.max(dt,time-lastClock); // Brief orbit, bounded catch-up below.
     lastClock=time;
     dt=Math.max(0,Math.min(.08,dt));
@@ -404,9 +314,7 @@ export function makeFoam(ctx,uniforms,volume){
     if(!fresh&&!count){older.set(packets);return;}
     if(fresh)older.set(packets);
     const solveEnd=selectBand();
-    if(volume&&band.x<poolExit+.2&&solveEnd>-34.2)volume.update();
-    // The short window can miss the physical channel at the far end
-    // of the lake. Keep a valid one-row seed, invisible under the fade.
+    // Keep at least one valid seed row, invisible under the fade.
     const lo=Math.min(nz-1,Math.max(0,Math.floor((band.x-ZMIN)*nz/extent)));
     const hi=Math.max(lo+1,Math.min(nz,Math.ceil((solveEnd-ZMIN)*nz/extent)));
     const old=renderer.getRenderTarget();

@@ -27,8 +27,8 @@ export function setSunDirection(out,{params,game,nav,study}){
     return true;
   }
   const downstream=game.active||nav.index===3||study?.active;
-  // One light for the whole run. Reaching the lake must not cut the sun.
-  const lake=downstream;
+  // One light for the whole run. Reaching the finish must not cut the sun.
+  const run=downstream;
   const cove=!game.active&&nav.index===5;
   const pool=!game.active&&nav.index===0;
   const bank=!game.active&&(nav.index===1||nav.index===4);
@@ -36,10 +36,10 @@ export function setSunDirection(out,{params,game,nav,study}){
   const y=params.sunY??(study?.bank ? .49 : noon ? .812 : storm ? .413 :
     // Ten degrees keeps the run backlit and golden while the sun still
     // clears the pines onto the water.
-    warm ? (lake ? .174 : bank ? .243 : .187) :
-    lake ? .249 : cove ? .318 : bank ? .579 : game.active ? .48 : pool ? .456 : .367);
+    warm ? (run ? .174 : bank ? .243 : .187) :
+    run ? .249 : cove ? .318 : bank ? .579 : game.active ? .48 : pool ? .456 : .367);
   const x=params.sunX??(study?.bank ? -.277 : noon ? (downstream ? -.374 : .396) :
-    lake ? -.351 : cove ? .736 : bank ? -.54 : game.active ? .33 : pool ? .084 : .132);
+    run ? -.351 : cove ? .736 : bank ? -.54 : game.active ? .33 : pool ? .084 : .132);
   const sign=downstream?1:-1;
   if(out.x===x&&out.y===y&&Math.sign(out.z)===sign)return false;
   out.x=x;out.y=y;out.z=sign*Math.sqrt(1-x*x-y*y);

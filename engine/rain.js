@@ -1,10 +1,8 @@
-import {lakeSwellGLSL} from './lake-swell.js';
 import {renderTarget} from './targets.js';
 import {flowGLSL} from './flow-map.js';
 import {gravityGLSL} from './breeze.js';
-import {shoalGLSL} from './shoal.js';
 import * as T from '../node_modules/three/build/three.module.js';
-import {ZMIN,ZMAX,center,level,width,rand} from './world.js';
+import {center,level,width,rand} from './world.js';
 
 // A cell supplies streaks, splash tips and capillary-gravity packets.
 // The moving detail window resolves each packet over several texels.
@@ -43,7 +41,7 @@ const phaseGLSL=`
   }
 `;
 
-// Cull whole columns before the expensive height and shoaling lookups.
+// Cull whole columns before the expensive height lookups.
 // Layer height spans at most 25.4 m. A 16.1 m visibility radius
 // needs at most nine columns along each horizontal axis.
 function rainColumns(ctx,count,limit){
@@ -102,9 +100,11 @@ export function createRain(ctx,fields){
   const events=Float32Array.from({length:4*(low?320:658)},rand(87321));
   // The bank profile locates impacts between the tiled layers of the
   // atmosphere. Displacements include the coarse wave and gravity band.
+  // Rows follow the flow texture's span, so one coordinate addresses both.
+  const reach=ctx.sim.grid.span;
   const n=2048,section=new Uint16Array(n*4);
   for(let i=0;i<n;i++){
-    const z=ZMIN+(ZMAX-ZMIN)*(i+.5)/n;
+    const z=reach.value.x+reach.value.y*(i+.5)/n;
     const values=[center(z),width(z),level(z),0];
     for(let j=0;j<4;j++)section[4*i+j]=T.DataUtils.toHalfFloat(values[j]);
   }
@@ -113,10 +113,8 @@ export function createRain(ctx,fields){
   channel.needsUpdate=true;
   const uniforms={
     cadence:{value:1/60},rainArea:area,tick:{value:0},strength:{value:0},strip:{value:channel},channel:fields.channel,flowTime:fields.flowTime,
-    lakePhase:fields.lakePhase,lakeWeight:fields.lakeWeight,
-    wave:fields.windHeight,wind:fields.windForce,pxWidth:{value:1},
-    atlas:fields.atlas,headSea:fields.headSea,shoalMap:fields.shoalMap,
-    riverStage:fields.riverStage,rising:fields.rising
+    span:reach,wave:fields.windHeight,wind:fields.windForce,pxWidth:{value:1},
+    atlas:fields.atlas,headSea:fields.headSea
   };
   // Three cells across cover the detail window and the upstream paths
   // of all live packets. 2.56 + 2 m/s * 1.02 s + .36 m < cell.
@@ -128,6 +126,7 @@ export function createRain(ctx,fields){
       attribute vec4 event;
       uniform highp sampler2DArray channel;
       uniform sampler2D strip;
+      uniform vec2 span;
       uniform float flowTime,cadence;
       varying vec2 offset;
       varying vec3 rate;
@@ -142,7 +141,7 @@ export function createRain(ctx,fields){
         float limit=.5/rainArea.z+radius;
         gl_Position=vec4(2.,2.,2.,1.);
         if(t>1.02||max(abs(rel.x),abs(rel.y))>limit+2.*t)return;
-        float sy=(xz.y-(${ZMIN.toFixed(1)}))/${(ZMAX-ZMIN).toFixed(1)};
+        float sy=(xz.y-span.x)/span.y;
         vec2 section=texture2D(strip,vec2(.5,sy)).xy;
         float across=(xz.x-section.x)/section.y;
         if(abs(across)>1.)return;
@@ -186,18 +185,14 @@ export function createRain(ctx,fields){
     uniforms,transparent:true,depthWrite:false,
     blending:T.CustomBlending,blendSrc:T.SrcAlphaFactor,blendDst:T.OneMinusSrcAlphaFactor,
     blendSrcAlpha:T.ZeroFactor,blendDstAlpha:T.OneFactor,blendEquationAlpha:T.AddEquation,
-    defines:{SPECTRAL:!!fields.windHeight.value,SHOAL:!!fields.shoalMap.value},
+    defines:{SPECTRAL:!!fields.windHeight.value},
     vertexShader:phaseGLSL+`
       ${flowGLSL}
       attribute vec2 patchID;
-      uniform sampler2D seeds,strip,wave,riverStage,atlas;
-      uniform bool rising;
+      uniform sampler2D seeds,strip,wave,atlas;
+      uniform vec2 span;
       uniform float wind,pxWidth,headSea;
       ${gravityGLSL}
-      #ifdef SHOAL
-        ${shoalGLSL}
-        ${lakeSwellGLSL}
-      #endif
       varying vec3 vRain;
       varying vec2 edge;
       void main(){
@@ -212,15 +207,12 @@ export function createRain(ctx,fields){
         vec2 delta=air-cameraPosition.xz;
         gl_Position=vec4(2.,2.,2.,1.);
         if(!hit&&dot(delta,delta)>${(limit*limit).toFixed(2)})return;
-        float sy=(xz.y-(${ZMIN.toFixed(1)}))/${(ZMAX-ZMIN).toFixed(1)};
+        float sy=(xz.y-span.x)/span.y;
         vec3 section=texture2D(strip,vec2(.5,sy)).xyz;
         float coord=(xz.x-section.x)/section.y;
         vec4 current=flowAt(vec2(.5+.5*coord,sy));
-        float bank=section.y-abs(xz.x-section.x);
-        float river=1.-smoothstep(.87,1.02,abs(coord));
-        float fade=mix(river,.63+.37*smoothstep(0.,1.38,bank),smoothstep(160.,184.,xz.y));
+        float fade=1.-smoothstep(.87,1.02,abs(coord));
         float water=section.z+current.z*fade;
-        if(rising)water+=texture2D(riverStage,vec2(.5,sy)).r;
         // Match the wave under the impact. Only the last two metres of
         // a falling streak and its rebound need fine surface samples.
         if(hit&&(abs(coord)>=1.||current.w>=.64))return;
@@ -228,15 +220,7 @@ export function createRain(ctx,fields){
           float swell=texture2D(atlas,xz*vec2(.023,.042)-tick*vec2(.016,.034)).b;
           float ripple=texture2D(atlas,xz*vec2(.053,.067)+tick*vec2(.013,-.087)).b;
           #ifdef SPECTRAL
-            vec2 point=xz;
-            float crossing=0.,gain=1.;
-            #ifdef SHOAL
-              vec4 local=localShoal(xz);
-              point+=windBearing*local.x;
-              gain=local.w;
-              crossing=lakeHeight(xz);
-            #endif
-            float waveHeight=(.88*texture2D(wave,point/26.4).r+crossing)*gain;
+            float waveHeight=.88*texture2D(wave,xz/26.4).r;
           #else
             vec3 waveS,waveC;
             gravityWaves(xz,tick,headSea,waveS,waveC);

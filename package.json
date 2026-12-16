@@ -1,1 +1,1 @@
-{"name":"water","private":true,"type":"module","scripts":{"start":"python3 serve.py","test":"node --test physics.test.js"},"dependencies":{"three":"0.180.0"}}
+{"name":"water","private":true,"type":"module","scripts":{"start":"python3 serve.py","test":"node --test physics.test.js world.test.js","pilot":"node pilot.mjs 1 24"},"dependencies":{"three":"0.180.0"}}

@@ -1,6 +1,5 @@
 import {standGrid,branches} from './stand-grid.js';
 import {Box3,Frustum,Matrix4,Object3D,StaticDrawUsage,Vector3} from '../node_modules/three/build/three.module.js';
-import {sillEye,behindSill} from './bed-grid.js';
 
 // At draw time each buffer retains its prepared order. Bounding short spans
 // separately lets an oblique mirror or a low eye skip the hidden ends of a
@@ -54,17 +53,15 @@ function spanOffsets(index,position){
 }
 
 function spanBounds(geometry) {
-  const {index,attributes:{position,normal,billboard,flutter,grain}}=geometry;
-  const mobile=geometry.userData.mobileBed,bankGrass=geometry.userData.bankGrass;
+  const {index,attributes:{position,normal,billboard,flutter}}=geometry;
+  const bankGrass=geometry.userData.bankGrass;
   const offsets=geometry.userData.bedSpans??spanOffsets(index,position);
   const boxes=new Float32Array(6*(offsets.length-1));
   const point=new Vector3(),box=new Box3();
   for(let n=0;n<offsets.length-1;n++){
     box.makeEmpty();
-    let moves=!!grain;
     for(let i=offsets[n];i<offsets[n+1];i++){
       const k=index.getX(i);
-      if(mobile&&k>=mobile.first&&k<mobile.end)moves=true;
       point.fromBufferAttribute(position,k);
       if(!flutter && !billboard) {
         box.expandByPoint(point);
@@ -94,9 +91,6 @@ function spanBounds(geometry) {
       point.y+=.84*tip;
       box.expandByPoint(point);
     }
-    // Both the bed and loose stones follow grain.w. Scour is limited to 65 cm and
-    // deposition to 48 cm. The flood itself moves just the wet line.
-    if(moves) {box.min.y-=.7;box.max.y+=.7;}
     box.expandByScalar(.01);
     box.min.toArray(boxes,6*n);
     box.max.toArray(boxes,6*n+3);
@@ -127,21 +121,19 @@ function interval(offsets,value){
 
 export function installSpanCulling(group,forest=false) {
   const clip=new Matrix4(),volume=new Frustum();
-  const guards=group.children.filter(m=>m.geometry?.userData.sillGuard);
   // Only the static meshes already assembled by the terrain or forest.
   // Fish, animated actors and instanced geometry have separate bounds.
   for(const mesh of group.children) {
     const g=mesh.geometry;
     if(!mesh.isMesh || mesh.isInstancedMesh || mesh.isSkinnedMesh || mesh.isBatchedMesh ||
        g.isInstancedBufferGeometry || !g.index || g.morphAttributes.position ||
-       (g.attributes.position.usage!==StaticDrawUsage&&!g.userData.mobileBed&&g.userData.bankGrass===undefined) ||
+       (g.attributes.position.usage!==StaticDrawUsage&&g.userData.bankGrass===undefined) ||
        g.index.usage!==StaticDrawUsage ||
        mesh.onBeforeRender!==Object3D.prototype.onBeforeRender ||
        mesh.onAfterRender!==Object3D.prototype.onAfterRender)continue;
     const {boxes,offsets}=spanBounds(g);
     const whole=(forest||g.userData.rockBar)&&!g.groups.length&&!g.drawRange.start&&g.drawRange.count>=g.index.count;
     const levels=whole?standGrid(g,offsets,boxes):null;
-    const {sill,footprint}=g.userData;
     let start,count;
     mesh.onBeforeRender=function(_renderer,_scene,camera,geometry) {
       if(geometry!==g)return;
@@ -156,12 +148,6 @@ export function installSpanCulling(group,forest=false) {
       // An undercut can lower an entire fan after the forest was batched.
       if(g.userData.rootDrop)for(const plane of volume.planes)
         plane.constant+=Math.max(0,-plane.normal.y)*g.userData.rootDrop;
-      const eye=sill&&sillEye(this,guards,camera,_renderer,_scene);
-      const near=volume.planes[5];
-      if(eye&&behindSill(sill,eye,near,footprint,0)){
-        g.setDrawRange(start,0);
-        return;
-      }
       let first=start?interval(offsets,start):0;
       let after=end===g.index.count?offsets.length-1:interval(offsets,end-1)+1;
       // For complete patches rule out groups of spans at once.
@@ -178,14 +164,12 @@ export function installSpanCulling(group,forest=false) {
         }
         after=Math.min(after,offsets.length-1);
       }
-      while(first<after && (!visible(volume.planes,boxes,first)||
-        eye&&behindSill(sill,eye,near,boxes,first*6)))first++;
+      while(first<after && !visible(volume.planes,boxes,first))first++;
       if(first===after) {
         g.setDrawRange(start,0);
         return;
       }
-      while(after>first+1 && (!visible(volume.planes,boxes,after-1)||
-        eye&&behindSill(sill,eye,near,boxes,(after-1)*6)))after--;
+      while(after>first+1 && !visible(volume.planes,boxes,after-1))after--;
       const from=Math.max(start,offsets[first]);
       g.setDrawRange(from,Math.min(end,offsets[after])-from);
     };

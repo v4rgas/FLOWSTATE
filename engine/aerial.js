@@ -2,6 +2,7 @@
 // map as the granite and forest. The depth-aware resolve runs in scene-linear
 // colour, before lens bloom and film compression.
 import * as T from '../node_modules/three/build/three.module.js';
+import {level} from './world.js';
 
 // Clip offsets at unit resolution. Each moves the image by -offset/2
 // pixels. The five-tap resolve below is bounded for this full cycle.
@@ -24,7 +25,7 @@ export function createAerial(frame,px,pass,target,draw) {
     clipToWorld:{value:inverse},prevClip:{value:reprojection},eye:{value:null},
     sunDir:{value:null},molecular:{value:new T.Color()},fogMap:{value:fog.texture},
     history:{value:old.texture},pause:{value:false},usePrev:{value:false},shutter:{value:.5},
-    jitter:{value:new T.Vector4()},pixel:{value:px},phase:{value:0},clock:{value:0},density:{value:1}
+    jitter:{value:new T.Vector4()},pixel:{value:px},phase:{value:0},clock:{value:0},density:{value:1},floorRef:{value:0}
   };
   const shafts=pass(`
     #include <common>
@@ -33,6 +34,7 @@ export function createAerial(frame,px,pass,target,draw) {
     uniform mat4 clipToWorld, lightVP;
     uniform vec3 eye,sunDir,molecular;
     uniform float phase,clock,density;
+    uniform float floorRef; // river level under the eye (m)
     void main(){
       float z=texture2D(distanceMap,v).x;
       vec4 at=clipToWorld*vec4(2.*v-1.,2.*z-1.,1.);
@@ -45,8 +47,6 @@ export function createAerial(frame,px,pass,target,draw) {
       // pixels. Its phase advances only with the simulation clock.
       float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+phase);
       float illumination=0., suspended=0.;
-      float floorRef=mix(.1,-6.18,smoothstep(21.,115.,eye.z))
-                    +12.*(1.-smoothstep(-41.,-34.,eye.z));
       float h0=eye.y-floorRef;
       const int slices=14;
       float stride=lengthToSurface/float(slices);
@@ -157,29 +157,8 @@ export function createAerial(frame,px,pass,target,draw) {
         // In pursuit, distant reflections move mainly with the camera's
         // rotation. Advance this same ray to the far plane by changing
         // only its clip z. Keep the true surface depth for history.
-        bool lakeLens=trackHull&&eye.z>151.&&water&&!hull&&!pause&&now.a>.4;
-        if(lakeLens){
-          vec4 farClip=p+(1.-clip.z)*prevClip[2];
-          vec2 spin=.5+farClip.xy*(.5/max(.00001,farClip.w))-v+jitter.xy-jitter.zw;
-          velocity=mix(velocity,spin,.864);
-          delta=length(velocity/pixel);
-        }
         float exposure=shutter*(water?clamp(.25*(dist-1.75),.5,1.):1.);
         float coverage=water?smoothstep(.65,1.93,exposure*delta):smoothstep(1.7,5.,delta);
-        // The four side taps carry about 78% of a fully open shutter.
-        // Recenter the part left to the spatial filter with the same
-        // five samples. Keep a constant second moment at low coverage.
-        float phaseWeight=0.;
-        if(lakeLens&&coverage<1.&&any(notEqual(jitter.xy,vec2(0.)))){
-          phaseWeight=(1.-coverage)/(1.-.78*coverage);
-          vec2 shift=phaseWeight*jitter.xy/pixel;
-          // .236 bounds abs(shift)-shift^2 for the eight game offsets.
-          // All five weights stay positive, even over dark water.
-          float spread=mix(.0545+.088*edge,.236,min(1.,1.35*phaseWeight));
-          vec2 width=shift*shift+spread;
-          value=e+.5*(shift.x*(a-b)+shift.y*(c-d)
-                     +width.x*(a+b-2.*e)+width.y*(c+d-2.*e));
-        }
         // A pan brings in scenery that has no history. Its screen
         // velocity remains valid, so expose it like the rest of the frame.
         if(canUse){
@@ -191,7 +170,6 @@ export function createAerial(frame,px,pass,target,draw) {
             vec2 f=fract(uv/pixel-.5);
             uv+=.45*f*(1.-f)*(2.*f-1.)*pixel;
           }
-          else if(lakeLens)uv+=phaseWeight*jitter.xy-jitter.zw;
           else uv-=(water&&!pause?coverage:0.)*jitter.zw;
           vec4 prev=texture2D(history,uv);
           float oldDistance=distanceAt(.5+p.z*(.5/p.w));
@@ -278,6 +256,7 @@ export function createAerial(frame,px,pass,target,draw) {
     u.lightDepth.value=sun.shadow.map.texture;
     u.lightVP.value=sun.shadow.matrix;
     u.eye.value=camera.position;
+    u.floorRef.value=level(camera.position.z);
     u.sunDir.value=ctx.sunDir;
     u.molecular.value.copy(sun.color);
     u.density.value=(params.haze??1)*(1+.6*params.storm-.39*params.noon);

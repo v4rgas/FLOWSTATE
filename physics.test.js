@@ -4,15 +4,13 @@ import {Scene,PerspectiveCamera} from 'three'
 import {createGame,ejectJolt} from './engine/kayak.js'
 import {createHydro,riverFlow} from './engine/hydro.js'
 import {stepHull,collide,waterState,contactState,strength} from './engine/paddling.js'
-import {rocks,level,center,width,clamp} from './engine/world.js'
+import {river,rocks,level,center,width,clamp} from './engine/world.js'
+import {controls,autopilot,idle,cruise,back,left,right} from './autopilot.js'
 
-// The paddler's input with nothing pressed, overridden by `keys`.
-const controls=(keys={})=>({stroke:{left:false,right:false},cruise:false,back:false,
-  rudder:{left:false,right:false},angle:0,lean:0,brace:false,...keys})
 // Run the river from its start at the game's flow. `input(game)` returns
 // the controls for each frame.
 function play(input,{seconds=3,each=()=>{}}={}){
-  const camera=new PerspectiveCamera(64,16/9),sim=createHydro({narrows:'table'})
+  const camera=new PerspectiveCamera(64,16/9),sim=createHydro()
   const river={flow:riverFlow,erosion:false}
   sim.update(0,river)
   let game
@@ -29,8 +27,6 @@ function play(input,{seconds=3,each=()=>{}}={}){
   return {game,camera,catches}
 }
 const run=(keys,options)=>play(()=>controls(keys),options)
-const idle={},cruise={cruise:true},back={back:true}
-const left={stroke:{left:true,right:false}},right={stroke:{left:false,right:true}}
 const uniform=(vx,vz)=>{
   const water=waterState()
   for(const f of water.flow)Object.assign(f,{vx,vz})
@@ -257,11 +253,21 @@ test('only a hard head-on hit jolts the hull enough to throw the paddler',()=>{
   // A 4 m/s glancing blow at 60 degrees from head-on.
   assert.ok(jolt(4,1.05)<ejectJolt)
 })
-// Paddle flat out and never steer: the current sets the line.
+// Paddle flat out and never steer: the current sets the line. On seed 1
+// the hull drifts past the first rapid's boulders and hits one head-on
+// about 300 m down, some 70 s in. Stop `after` seconds past the spill.
 const ram=()=>controls(cruise)
-test('paddling flat out without steering ends in a swim',()=>{
+const spill=(input,after,each=()=>{})=>{
   let at=null
-  const {game}=play(ram,{seconds:35,each(game,t){if(game.ejected&&at===null)at=t}})
+  const {game}=play(input,{seconds:90,each(game,t){
+    if(game.ejected)at??=t
+    each(game)
+    if(at!==null&&t>at+after)return false
+  }})
+  return {game,at}
+}
+test('paddling flat out without steering ends in a swim',()=>{
+  const {game,at}=spill(ram,3)
   assert.ok(at!==null)
   assert.ok(['swim','capsize'].includes(game.result?.outcome))
   const {splash}=game
@@ -270,13 +276,13 @@ test('paddling flat out without steering ends in a swim',()=>{
 test('after a spill the blades do nothing and a restart seats the paddler again',()=>{
   const path=stroke=>{
     const z=[]
-    play(game=>game.ejected?controls(stroke):ram(),{seconds:31,each(game){if(game.ejected)z.push(game.boat.position.z)}})
+    spill(game=>game.ejected?controls(stroke):ram(),2,game=>{if(game.ejected)z.push(game.boat.position.z)})
     return z
   }
   const pulled=path(cruise)
   assert.ok(pulled.length>60)
   assert.deepEqual(pulled,path(idle))
-  const {game}=play(ram,{seconds:30})
+  const {game}=spill(ram,0)
   assert.equal(game.ejected,true)
   game.start()
   assert.equal(game.ejected,false)
@@ -284,63 +290,11 @@ test('after a spill the blades do nothing and a restart seats the paddler again'
   assert.equal(game.splash,null)
 })
 
-// Plan a line down the river, 1 m at a time, through 0.25 m lateral cells
-// that keep 1.1 m clear of every rock standing proud of the water.
-function plan(){
-  const rows=[],from=-6,to=170,proud=rocks.filter(r=>r.y+r.ry>level(r.z)+.08)
-  for(let z=from;z<=to;z++){
-    const row=[]
-    for(let x=-width(z)+1;x<=width(z)-1;x+=.25){
-      let cost=.15*Math.abs(x)/width(z)
-      for(const r of proud){
-        if(Math.abs(r.z-z)>4)continue
-        const d=Math.hypot(r.x-center(z)-x,.8*(r.z-z))-Math.max(r.rx,r.rz)
-        if(d<1.1)cost+=10*(1.1-d)
-      }
-      row.push({x,cost})
-    }
-    rows.push(row)
-  }
-  let last=rows[0].map(({x,cost})=>({x,total:cost+Math.abs(x)}))
-  const steps=[last]
-  for(const row of rows.slice(1)){
-    last=row.map(({x,cost})=>{
-      let best={total:Infinity}
-      last.forEach((p,i)=>{
-        const dx=Math.abs(x-p.x),total=p.total+cost+.5*dx*dx
-        if(dx<=.8&&total<best.total)best={x,total,from:i}
-      })
-      return best
-    })
-    steps.push(last)
-  }
-  let i=last.reduce((b,p,k)=>p.total<last[b].total?k:b,0)
-  const line=[]
-  for(let j=steps.length-1;j>=0;j--){line[j]=steps[j][i].x;i=steps[j][i].from}
-  return z=>{
-    const j=clamp(z-from,0,line.length-1),a=Math.floor(j),b=Math.min(line.length-1,a+1)
-    return center(z)+line[a]+(line[b]-line[a])*(j-a)
-  }
-}
-test('a pilot who paddles a planned line reaches the lake in under 40 s',()=>{
-  const line=plan()
-  let arrived=Infinity,outcome,last=0,from
-  // Aim a little ahead on the line. A sweep on the far side corrects a
-  // small error, a reverse sweep on the near side a large one. Edge away
-  // from any sideways slip through the water so the chine never catches.
-  play((game,sim)=>{
-    const {x,z}=game.boat.position,yaw=game.boat.rotation.y
-    const turn=(yaw-last)*60;last=yaw
-    const ahead=Math.max(3,.6*Math.abs(game.speed))
-    const err=Math.atan2(Math.sin(Math.atan2(line(z+ahead)-x,ahead)-yaw),Math.cos(Math.atan2(line(z+ahead)-x,ahead)-yaw))-.35*turn
-    const flow=sim.sample(x,z,{},true),{x:px,z:pz}=from??{x:x-flow.vx/60,z:z-flow.vz/60}
-    from={x,z}
-    const slip=((x-px)*60-flow.vx)*Math.cos(yaw)-((z-pz)*60-flow.vz)*Math.sin(yaw)
-    const keys=err>.6?{...back,...left}:err<-.6?{...back,...right}:err>.15?right:err<-.15?left:cruise
-    return controls({...keys,lean:clamp(slip/.4,-1,1)})
-  },{seconds:40,each(game,t){
-    if(game.result){arrived=t;outcome=game.result.outcome;return false}
+test('a pilot who paddles the planned line clears the first 170 m in under 40 s',()=>{
+  let arrived=Infinity,outcome
+  play(autopilot(river.line),{seconds:40,each(game,t){
+    if(game.result||game.boat.position.z>170){arrived=t;outcome=game.result?.outcome??'clear';return false}
   }})
-  assert.equal(outcome,'lake')
+  assert.equal(outcome,'clear')
   assert.ok(arrived<40)
 })

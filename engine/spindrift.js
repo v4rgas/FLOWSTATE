@@ -2,7 +2,7 @@
 // lobes and free droplets. They share a takeoff point on the wave train
 // and a single instanced draw, including the tiny ballistic droplets.
 import * as T from '../node_modules/three/build/three.module.js';
-import {center,width,level,rand,smooth} from './world.js';
+import {center,width,level,rand,smooth,ZMIN,ZMAX} from './world.js';
 
 const vertex=/* glsl */`
   #include <common>
@@ -271,8 +271,8 @@ export function makeSpindrift(ctx,group){
     // Raised views share each eight ticks between both central swaths,
     // the near lip and the two shoulders. Rotate their order as a block
     // to vary the gaps between close bursts. Keep the central swaths
-    // alone beside a hull or a low lens, including during a flood.
-    const spread=!hull&&eye.y-level(eye.z)-(sim.surging?sim.stage(eye.z):0)>1.1;
+    // alone beside a hull or a low lens.
+    const spread=!hull&&eye.y-level(eye.z)>1.1;
     const shift=spread?Math.floor(4*rand((j>>3)^73043)()):0;
     const slot=(j+2*shift)&7;
     const close=spread&&(slot&3)===0, flank=spread&&(slot&3)===1;
@@ -336,7 +336,7 @@ export function makeSpindrift(ctx,group){
       const feed=i?.093+.035*seed:.206+.062*seed+.057*power;
       born[count++]=when+delay;
       data[k]=a;
-      data[k+1]=level(b)+(sim.surging?sim.stage(b):0)+h;
+      data[k+1]=level(b)+h;
       data[k+2]=b;
       data[k+4]=i?s.vx:vx; data[k+5]=i?s.vz:vz;
       data[k+6]=Math.min(3.11,(i?1.56:1.41)+.96*power+.45*rng()+riseSpeed);
@@ -371,8 +371,8 @@ export function makeSpindrift(ctx,group){
 
   function update(dt,time){
     const eye=camera.position;
-    if(params.view!=='natural'||ctx.game?.lake&&ctx.game.active||ctx.submerged||
-       eye.z<2||eye.z>110||Math.abs(eye.y-level(eye.z))>24){
+    if(params.view!=='natural'||ctx.submerged||
+       eye.z<ZMIN||eye.z>ZMAX||Math.abs(eye.y-level(eye.z))>24){
       mesh.visible=false;
       shape.instanceCount=count=0;
       tick=-1;
