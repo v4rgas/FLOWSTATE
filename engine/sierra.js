@@ -34,10 +34,18 @@ async function finishWarmFrame(gl,signal){
 }
 export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>true,signal}={}){
   function check(){if(signal?.aborted)throw new DOMException('Stopped','AbortError')}
-  const report=async (n,label)=>{check();progress(n,label);await nextTask();check()};
+  const debug=new URLSearchParams(location.search).has('debug');
+  const report=async (n,label)=>{
+    check();
+    if(debug)performance.mark(label);
+    progress(n,label);
+    await nextTask();
+    check();
+  };
   await report(.05,'Setting up WebGL');
   const ctx=createStage(canvas);
   const {camera,renderer}=ctx;
+  const stream=ctx.stream=streamValley(ctx);
   function dispose(){
     ctx.stream?.dispose();
     ctx.detach();
@@ -74,7 +82,7 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   assets.itemStart('scene');
   await report(.12,'Mapping the channel');
   const sim=ctx.sim=createHydro();
-  const nav=ctx.nav=input
+  const nav=ctx.nav=input;
   await report(.22,'Growing the valley');
   ctx.landscape=createLandscape(ctx);
   await report(.28,'Planting the pines');
@@ -82,7 +90,6 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   await report(.36,'Preparing the water');
   ctx.water=createWater(ctx);
   const game=ctx.game=createGame(ctx,nav);
-  const stream=ctx.stream=streamValley(ctx);
   const ready=stream.seek(0);
   ctx.effects=createEffects(ctx);
   assets.itemEnd('scene');
@@ -117,7 +124,7 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   }
   // Inspect a distant section in the chase view without driving the hull
   // through intervening obstacles. R returns to live physics.
-  if(new URLSearchParams(location.search).has('debug')){
+  if(debug){
     game.survey=async (z,speed=0)=>{
       await seek(z)
       survey={z,speed}
@@ -133,7 +140,7 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   }
   function frame(seconds){
     check()
-    if(loading)return
+    if(loading||(!survey&&game.result))return
     const dt=Math.min(.08,Math.max(0,seconds))
     if(dt>0)ctx.measure(dt*1000)
     time+=dt
@@ -150,7 +157,7 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
     if(shaderFailure)throw Error('Water shader compilation failed')
   }
   // Compile into the linear terrain target to match the water pass.
-  // would compile a second, unused set of output transforms.
+  // Compiling against the canvas would generate unused output transforms.
   start();
   // A GPU handoff can happen during texture decoding or any progress
   // callback. Never allocate render targets on a lost context. Three
@@ -193,5 +200,6 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   }
   check();
 
+  if(debug)performance.mark('flowstate-ready');
   return {frame,game,dispose,restart,resize(){ctx.resize();game.fitChase();ctx.invalidate(true)}}
 }
