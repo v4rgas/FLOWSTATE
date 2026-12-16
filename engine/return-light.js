@@ -1,22 +1,20 @@
 import * as T from '../node_modules/three/build/three.module.js';
+import {streamTexture} from './flow-map.js';
 import {center,width,level,smooth} from './world.js';
 
 // A small world-to-river lookup for rays that land away from the receiver.
 // Two rows per metre over the flow texture's span, so one row coordinate
 // addresses both. The third flow layer carries the local depth.
-export function returnSections(span){
-  const n=Math.ceil(2*span.y),data=new Uint16Array(n*4);
-  for(let i=0;i<n;i++){
-    const z=span.x+span.y*(i+.5)/n;
-    data[4*i]=T.DataUtils.toHalfFloat(center(z));
-    data[4*i+1]=T.DataUtils.toHalfFloat(width(z));
-    data[4*i+2]=T.DataUtils.toHalfFloat(level(z));
-    data[4*i+3]=T.DataUtils.toHalfFloat(level(z+.5)-level(z-.5));
-  }
-  const texture=new T.DataTexture(data,1,n,T.RGBAFormat,T.HalfFloatType);
-  texture.magFilter=texture.minFilter=T.LinearFilter;
-  texture.needsUpdate=true;
-  return texture;
+export function returnSections(grid,renderer){
+  const n=2*grid.nz;
+  const texture=new T.DataTexture(new Float32Array(n*4),1,n,T.RGBAFormat,T.FloatType);
+  if(renderer.extensions.has('OES_texture_float_linear'))texture.magFilter=texture.minFilter=T.LinearFilter;
+  return streamTexture(grid,texture,2,(data,row,begin,count)=>{
+    for(let i=0;i<count;i++){
+      const z=begin+(i+.5)/2;
+      data.set([center(z),width(z),level(z),level(z+.5)-level(z-.5)],4*(row+i));
+    }
+  });
 }
 
 // Mean contribution of unresolved paths. A low sun allows several
@@ -33,7 +31,7 @@ export function coupleReturn(ctx,water){
   const maps=ctx.landscape?.maps;
   if(!maps?.sunlightDepth?.cloud||ctx.low||!water.windHeight.value)return;
   Object.assign(maps,{
-    lightReach:{value:returnSections(ctx.sim.grid.span.value)},lightSpan:ctx.sim.grid.span,lightFlow:water.channel,
+    lightReach:{value:water.sections.value},lightSpan:ctx.sim.grid.span,lightFlow:water.channel,
     lightSurface:water.windMap,lightWind:{value:new T.Vector2(1,1)},
     lightDir:water.sunDir,sunWater:water.sunWater
   });
@@ -124,7 +122,6 @@ export const reflectedLightGLSL=/* glsl */`
     q-=drift*inversesqrt(1.+6.25*dot(drift,drift));
 
     float row=(q.y-lightSpan.x)/lightSpan.y;
-    if(row<=0.||row>=1.)return 0.;
     vec4 section=textureLod(lightReach,vec2(.5,row),0.).rgba;
     float col=.5+.5*(q.x-section.x)/section.y;
     float bank=(1.-abs(2.*col-1.))*section.y;

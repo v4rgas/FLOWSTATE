@@ -2,7 +2,7 @@
 // closely than the 44 cells across the channel. The bed and the stage are
 // static, so each row is cached once and a tile only moves with the boat.
 import * as T from '../node_modules/three/build/three.module.js';
-import {center,width,level,ground,rocks,clamp} from './world.js';
+import {center,width,level,ground,river,clamp} from './world.js';
 
 export const bedSize=64;
 
@@ -12,7 +12,7 @@ function section(z){
   const bottom=new Float32Array(right-left).fill(NaN);
   const gap=new Float32Array(right-left).fill(Infinity);
   // Stone clearance is the water above the crown of any rock here.
-  for(const r of rocks){
+  for(const r of river.rocksNear(z-5,z+5)){
     const radius=Math.max(r.rx,r.rz),v=z-r.z;
     if(Math.abs(v)>=radius)continue;
     const c=Math.cos(r.rot),s=Math.sin(r.rot);

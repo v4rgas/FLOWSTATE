@@ -102,15 +102,7 @@ export function createRain(ctx,fields){
   // atmosphere. Displacements include the coarse wave and gravity band.
   // Rows follow the flow texture's span, so one coordinate addresses both.
   const reach=ctx.sim.grid.span;
-  const n=2048,section=new Uint16Array(n*4);
-  for(let i=0;i<n;i++){
-    const z=reach.value.x+reach.value.y*(i+.5)/n;
-    const values=[center(z),width(z),level(z),0];
-    for(let j=0;j<4;j++)section[4*i+j]=T.DataUtils.toHalfFloat(values[j]);
-  }
-  const channel=new T.DataTexture(section,1,n,T.RGBAFormat,T.HalfFloatType);
-  channel.magFilter=channel.minFilter=T.LinearFilter;
-  channel.needsUpdate=true;
+  const channel=fields.sections.value;
   const uniforms={
     cadence:{value:1/60},rainArea:area,tick:{value:0},strength:{value:0},strip:{value:channel},channel:fields.channel,flowTime:fields.flowTime,
     span:reach,wave:fields.windHeight,wind:fields.windForce,pxWidth:{value:1},

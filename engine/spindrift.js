@@ -2,7 +2,7 @@
 // lobes and free droplets. They share a takeoff point on the wave train
 // and a single instanced draw, including the tiny ballistic droplets.
 import * as T from '../node_modules/three/build/three.module.js';
-import {center,width,level,rand,smooth,ZMIN,ZMAX} from './world.js';
+import {center,width,level,rand,smooth} from './world.js';
 
 const vertex=/* glsl */`
   #include <common>
@@ -372,7 +372,7 @@ export function makeSpindrift(ctx,group){
   function update(dt,time){
     const eye=camera.position;
     if(params.view!=='natural'||ctx.submerged||
-       eye.z<ZMIN||eye.z>ZMAX||Math.abs(eye.y-level(eye.z))>24){
+       Math.abs(eye.y-level(eye.z))>24){
       mesh.visible=false;
       shape.instanceCount=count=0;
       tick=-1;

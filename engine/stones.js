@@ -1,6 +1,6 @@
 import * as T from '../node_modules/three/build/three.module.js';
 import {shoreGain} from './swash.js';
-import {ZMIN,ZMAX,center,width,level,rand,smooth,clamp} from './world.js';
+import {center,width,level,rand,smooth,clamp} from './world.js';
 
 const MAX=6;
 const eventsGLSL=/* glsl */`
@@ -306,7 +306,7 @@ export function makeStones(ctx,group) {
   let elapsed=0;
   const head=(x,z)=>level(z)+sim.sample(x,z,nearby,true).wave;
   function wet(x,z,surface=false) {
-    if(z<ZMIN||z>ZMAX||Math.abs(x-center(z))>=width(z))return false;
+    if(Math.abs(x-center(z))>=width(z))return false;
     sim.sample(x,z,sample,surface);
     return sample.depth>.026;
   }

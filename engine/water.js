@@ -2,7 +2,7 @@ import {frothMap} from './materials.js'
 import {createSkyline} from './snell.js';
 import {portPack} from './port-normal.js';
 import {makeCrowns,rollerReliefGLSL,rollerHead,maxRollerShift} from './crowns.js';
-import {flowGLSL,flowMap} from './flow-map.js';
+import {flowGLSL,flowMap,streamTexture} from './flow-map.js';
 import {softenSun} from './sun.js';
 import {hullLightGLSL} from './hull-light.js';
 import {shoreGain} from './swash.js';
@@ -13,7 +13,7 @@ import {windowGLSL} from './dive.js';
 import * as THREE from '../node_modules/three/build/three.module.js';
 import { opticsGLSL } from './optics.js';
 import { makePackets, rollerGLSL } from './rollers.js';
-import {coupleReturn} from './return-light.js';
+import {coupleReturn,returnSections} from './return-light.js';
 import { makeWind } from './capillary.js';
 import { breeze, gravityHeight, gravityGLSL } from './breeze.js';
 import { makeFoam } from './foam.js';
@@ -21,7 +21,7 @@ import { makeStones, stoneGLSL } from './stones.js';
 import { createRain } from './rain.js';
 import { makeWake,wakeCoordGLSL } from './wake.js';
 import {chunk,extent,edgeHeight} from './window.js';
-import { width, center, level, rapids, clamp, smooth, rocks } from './world.js';
+import { width, center, level, rapids, clamp, smooth, river } from './world.js';
 
 // One periodic tile supplies two wave slopes, an intensity field and the
 // distance to the nearest bubble edge. Built once, so all octaves mip cleanly.
@@ -102,73 +102,71 @@ function surfaceAtlas() {
 // foam. This texture alone contains no moving water.
 // The texture shares the hydraulic grid's v coordinate. About 4.5 rows
 // per metre resolve the bow ring of a 20 cm stone.
-function wakeTexture({zmin:ZMIN,span}, stones=rocks) {
-  const length = span.value.y;
-  const nx = 256, nz = Math.min(16384, Math.ceil(4.45*length));
-  const stride = length/nz;
-  const data = new Uint8Array(nx*nz*4);
-  const sq = x => x*x;
-  for (const stone of stones) {
-    const {x,z,rx,ry,rz,y,rot} = stone;
-    if (Math.abs(x-center(z)) > width(z)+rx*.86 || y+ry<level(z)-.23 || rx<.18) continue;
-    const scale = Math.sqrt(1 - sq(clamp((level(z)-y)/ry,0,.88)));
-    const head=clamp((y+ry-level(z))/1.5,0,1);
-    const w = width(z), u = (x-center(z))/w;
-    // The hydraulic obstacle is rotated. Use its projected width for
-    // the wake and keep the waterline fixed to the rock in world space.
-    const cs=Math.cos(rot),sn=Math.sin(rot);
-    const r=Math.hypot(rx*cs,rz*sn)*scale,l=Math.hypot(rx*sn,rz*cs);
-    const radius=Math.sqrt(rx*rz);
-    const side = 1.55*r+1.28, tail = 2.4 + 3.1*r;
-    const lo = Math.max(0,Math.floor((z-l-.9-ZMIN)/stride));
-    const hi = Math.min(nz,Math.ceil((z+Math.max(tail,l+.9)-ZMIN)/stride));
-    for (let j=lo; j<hi; j++) {
-      const row = ZMIN+(j+.5)*stride, d = row-z, span = width(row);
-      const drift = smooth(.1,2.8,d);
-      const mid=center(row),shift=(mid+span*u-x)*drift;
-      const left=x+shift-mid;
-      // The bow ring is the band where the steady waterline cuts the
-      // stone, widened inward by 5 cm so the rim survives filtering.
-      const dip=level(row)-y;
-      const rim=Math.sqrt(1-sq(clamp(dip/ry,0,.88)));
-      const inner=Math.sqrt(1-sq(clamp((dip+.05)/ry,0,1)));
-      const exposed=1-.90*smooth(0,.34,dip-ry);
-      const contact=d<l+.9?shift:0;
-      const start = Math.max(0,Math.floor((.5+.5*(left-side-Math.max(0,contact))/span)*nx));
-      const last = Math.min(nx,Math.ceil((.5+.5*(left+side-Math.min(0,contact))/span)*nx));
-      const curl = .24 * Math.sin(d*3.1/(r+.38) + z) * drift;
-      for (let i=start; i<last; i++) {
-        const offset = (2*(i+.5)/nx-1)*span-left;
-        const idx = (j*nx+i)*4;
-        // Only the detached shear layers follow the bend. Evaluate the
-        // bow in the local granite axes, including the channel grade.
-        const across=offset+shift;
-        const radial=Math.sqrt(sq((cs*across-sn*d)/rx)+sq((sn*across+cs*d)/rz));
-        const gap=radial-clamp(radial,inner,rim);
-        const crest=exposed*Math.exp(-sq(gap*radius/(.17+.132*r)));
-        const lateral = Math.abs(offset-curl);
-        const lane = r*(1.0-.27*drift);
-        const width = .13 + .16*r+.031*d;
-        const wake = smooth(-.08,.36,d)*(1-smooth(.12*tail,tail,d))
-                     * Math.exp(-sq((lateral-lane)/width));
-        const bow=Math.round(255*crest),tailStrength=Math.round(255*wake);
-        if(bow>data[idx]){
-          // Local roof height lets the outer rim drown first. The
-          // detached wake retains the height of the whole stone.
-          const roof=ry*Math.sqrt(Math.max(0,1-radial*radial))-dip;
-          data[idx]=bow;
-          data[idx+2]=Math.round(bow*clamp(roof/1.5,0,1));
+function wakeTexture(grid) {
+  const nx=256,rate=4,nz=rate*grid.nz,stride=1/rate;
+  const texture=new THREE.DataTexture(new Uint8Array(nx*nz*4),nx,nz,THREE.RGBAFormat);
+  texture.minFilter=texture.magFilter=THREE.LinearFilter;
+  return streamTexture(grid,texture,rate,paint);
+  function paint(data,first,begin,count){
+    data.fill(0,first*nx*4,(first+count)*nx*4);
+    const stones=river.rocksNear(begin-18,begin+count/rate+6);
+    const sq = x => x*x;
+    for (const stone of stones) {
+      const {x,z,rx,ry,rz,y,rot} = stone;
+      if (Math.abs(x-center(z)) > width(z)+rx*.86 || y+ry<level(z)-.23 || rx<.18) continue;
+      const scale = Math.sqrt(1 - sq(clamp((level(z)-y)/ry,0,.88)));
+      const head=clamp((y+ry-level(z))/1.5,0,1);
+      const w = width(z), u = (x-center(z))/w;
+      // The hydraulic obstacle is rotated. Use its projected width for
+      // the wake and keep the waterline fixed to the rock in world space.
+      const cs=Math.cos(rot),sn=Math.sin(rot);
+      const r=Math.hypot(rx*cs,rz*sn)*scale,l=Math.hypot(rx*sn,rz*cs);
+      const radius=Math.sqrt(rx*rz);
+      const side = 1.55*r+1.28, tail = 2.4 + 3.1*r;
+      const lo = Math.max(0,Math.floor((z-l-.9-begin)/stride));
+      const hi = Math.min(count,Math.ceil((z+Math.max(tail,l+.9)-begin)/stride));
+      for (let j=lo; j<hi; j++) {
+        const row = begin+(j+.5)*stride, d = row-z, span = width(row);
+        const drift = smooth(.1,2.8,d);
+        const mid=center(row),shift=(mid+span*u-x)*drift;
+        const left=x+shift-mid;
+        // The bow ring is the band where the steady waterline cuts the
+        // stone, widened inward by 5 cm so the rim survives filtering.
+        const dip=level(row)-y;
+        const rim=Math.sqrt(1-sq(clamp(dip/ry,0,.88)));
+        const inner=Math.sqrt(1-sq(clamp((dip+.05)/ry,0,1)));
+        const exposed=1-.90*smooth(0,.34,dip-ry);
+        const contact=d<l+.9?shift:0;
+        const start = Math.max(0,Math.floor((.5+.5*(left-side-Math.max(0,contact))/span)*nx));
+        const last = Math.min(nx,Math.ceil((.5+.5*(left+side-Math.min(0,contact))/span)*nx));
+        const curl = .24 * Math.sin(d*3.1/(r+.38) + z) * drift;
+        for (let i=start; i<last; i++) {
+          const offset = (2*(i+.5)/nx-1)*span-left;
+          const idx = ((first+j)*nx+i)*4;
+          // Only the detached shear layers follow the bend. Evaluate the
+          // bow in the local granite axes, including the channel grade.
+          const across=offset+shift;
+          const radial=Math.sqrt(sq((cs*across-sn*d)/rx)+sq((sn*across+cs*d)/rz));
+          const gap=radial-clamp(radial,inner,rim);
+          const crest=exposed*Math.exp(-sq(gap*radius/(.17+.132*r)));
+          const lateral = Math.abs(offset-curl);
+          const lane = r*(1.0-.27*drift);
+          const width = .13 + .16*r+.031*d;
+          const wake = smooth(-.08,.36,d)*(1-smooth(.12*tail,tail,d))
+                       * Math.exp(-sq((lateral-lane)/width));
+          const bow=Math.round(255*crest),tailStrength=Math.round(255*wake);
+          if(bow>data[idx]){
+            // Local roof height lets the outer rim drown first. The
+            // detached wake retains the height of the whole stone.
+            const roof=ry*Math.sqrt(Math.max(0,1-radial*radial))-dip;
+            data[idx]=bow;
+            data[idx+2]=Math.round(bow*clamp(roof/1.5,0,1));
+          }
+          if(tailStrength>data[idx+1]){data[idx+1]=tailStrength;data[idx+3]=Math.round(tailStrength*head);}
         }
-        if(tailStrength>data[idx+1]){data[idx+1]=tailStrength;data[idx+3]=Math.round(tailStrength*head);}
       }
     }
   }
-  const texture = new THREE.DataTexture(data,nx,nz,THREE.RGBAFormat);
-  texture.generateMipmaps = true;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.needsUpdate = true;
-  return texture;
 }
 
 // One strip of the water surface. Rows follow the channel and columns
@@ -1317,6 +1315,7 @@ export function createWater(ctx) {
   froth.anisotropy=low?1:2;
   const span=sim.grid.span.value;
   const uniforms = {
+    sections:{value:returnSections(sim.grid,renderer)},
     ...stones.uniforms, wavePackets:packets.uniform,rollerPace:packets.pace,
     floatPair:{value:new THREE.Vector4(0,-1e4,0,-1e4)},
     portPlane:{value:new Float32Array(3)},

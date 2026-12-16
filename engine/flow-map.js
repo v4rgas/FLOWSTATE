@@ -181,3 +181,29 @@ export function flowMap(sim, renderer) {
   upload();
   return {channel,flowTime,upload,invalidate};
 }
+
+// Three r180 updates a DataTexture one horizontal range at a time.
+// Until the first upload, leave the range list empty for a full transfer.
+export function streamTexture(grid,texture,rate,fill){
+  const {data,width}=texture.image,stride=4*width
+  texture.wrapT=THREE.RepeatWrapping
+  let resident=false
+  texture.onUpdate=()=>{resident=true}
+  grid.onRows((begin,end)=>{
+    const first=grid.slot(begin)*rate,count=(end-begin)*rate
+    if(count===texture.image.height){
+      texture.clearUpdateRanges()
+      resident=false
+    }
+    // A seek can straddle the end of the array. Both bands still use
+    // absolute world metres to evaluate the course.
+    for(let i=0;i<count;){
+      const row=i?0:first,n=Math.min(count-i,texture.image.height-row)
+      fill(data,row,begin+i/rate,n)
+      if(resident)for(let j=row;j<row+n;j++)texture.addUpdateRange(j*stride,stride)
+      i+=n
+    }
+    texture.needsUpdate=true
+  })
+  return texture
+}

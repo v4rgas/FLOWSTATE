@@ -6,7 +6,7 @@ import {returnWind} from './return-light.js';
 import * as T from '../node_modules/three/build/three.module.js';
 import {createLens} from './lens.js';
 import {cameraSamples} from './aerial.js';
-import {clamp,level,ZMIN,ZMAX} from './world.js';
+import {clamp,level} from './world.js';
 
 import {atmosphere} from './sky.js';
 
@@ -183,7 +183,7 @@ export function createStage(canvas,renderer) {
     camera.getWorldDirection(ahead).setY(0);
     if(ahead.lengthSq()<1e-6)ahead.set(0,0,1);
     ahead.normalize().multiplyScalar(shadowLead).add(camera.position);
-    const x=ahead.x,z=clamp(ahead.z,ZMIN,ZMAX);
+    const x=ahead.x,z=clamp(ahead.z);
     if(!shadowCut&&Math.hypot(x-shadowX,z-shadowZ)<shadowStep)return;
     shadowX=x;shadowZ=z;
     // Three aims the shadow camera with lookAt and a +Y up vector.

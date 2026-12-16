@@ -1,58 +1,42 @@
 import {DataTexture,LinearFilter,LinearMipmapLinearFilter,RepeatWrapping} from '../node_modules/three/build/three.module.js';
-import {rocks,center,width,ZMIN,ZMAX,smooth,rand,clamp} from './world.js';
+import {extent} from './window.js';
+import {center,width,smooth,rand,clamp} from './world.js';
 
-const lo=-176,hi=157;
 
 // A film on the exposed granite fringe. Each texel holds the previous and
 // next spray reach and its receding wet mark, in metres above river stage.
 // Column zero stores the channel transform, leaving the mesh untouched.
 export function rockFilm(sim,maps) {
   const {nx,nz,wave,vx,vz,turbulence,foam}=sim.grid;
-  const dz=(ZMAX-ZMIN)/nz,stride=nx+1;
-  const rows=Math.round((hi-lo)/dz);
+  const stride=nx+1,rows=nz;
   const data=new Uint8Array(4*stride*rows);
   const texture=new DataTexture(data,stride,rows);
   texture.magFilter=texture.minFilter=LinearFilter;
+  texture.wrapT=RepeatWrapping;
   texture.needsUpdate=true;
   const phase=maps.coatPhase={value:0};
   maps.rockFilm={value:texture};
   maps.runoffMap={value:drainageMap()};
   const size=nz*nx,spread=new Float32Array(size);
   const peak=new Float32Array(size),scale=new Float32Array(size);
-  const touched=new Uint8Array(size);
-  const row=j=>ZMIN+dz*(j+.5);
-
-  // A pair of halo cells carries pressure around the obstruction. Keep
-  // submerged till and dry talus out of the update list.
-  for(const {x,z,rx,rz} of rocks) {
-    if(z<lo||z>hi)continue;
-    const reach=1.2*Math.max(rx,rz);
-    const a=Math.floor((z-reach-ZMIN)/dz)-2,b=Math.ceil((z+reach-ZMIN)/dz)+2;
-    for(let j=a;j<=b;j++){
-      const half=width(row(j)),dx=2*half/nx,bank=center(row(j))-half;
-      const first=Math.max(1,Math.floor((x-reach-bank)/dx)-2);
-      const last=Math.min(nx-2,Math.ceil((x+reach-bank)/dx)+2);
-      for(let i=first;i<=last;++i)touched[j*nx+i]=1;
-    }
-  }
-  const active=[],start=Math.round((lo-ZMIN)/dz);
-  for(let j=start;j<start+rows;j++){
-    const z=row(j),offset=(j-start)*stride;
-    // Fixed-point metre values. Decode after linear interpolation so
-    // fractional positions still work across a low-byte carry.
-    const mid=Math.round((center(z)+32)*1024),span=Math.round(width(z)*1024);
-    data[4*offset]=mid>>8;data[4*offset+1]=mid&255;
-    data[4*offset+2]=span>>8;data[4*offset+3]=span&255;
-    const fade=smooth(lo,lo+6,z)*(1-smooth(hi-6,hi,z));
-    for(let i=1;i<nx-1;i++) {
-      const k=j*nx+i;
-      if(!touched[k])continue;
-      const u=(2*i+1)/nx-1;
-      scale[k]=fade*(1-smooth(.82,1.,Math.abs(u)));
-      active.push(k,offset+i+1);
-    }
+  const active=[];
+  for(let j=0;j<nz;j++)for(let i=1;i<nx-1;i++){
+    const k=j*nx+i;
+    scale[k]=1-smooth(.82,1.,Math.abs((2*i+1)/nx-1));
+    active.push(k,j*stride+i+1);
   }
   const index=Uint16Array.from(active);
+  sim.grid.onRows((begin,end)=>{
+    for(let q=begin;q<end;q++){
+      const j=sim.grid.slot(q),offset=j*stride,z=q+.5;
+      peak.fill(0,j*nx,(j+1)*nx);
+      data.fill(0,4*offset,4*(offset+stride));
+      // Fixed point centres cover half a kilometre on either bank.
+      const mid=Math.round((center(z)+512)*64),span=Math.round(width(z)*1024);
+      data[4*offset]=mid>>8;data[4*offset+1]=mid&255;
+      data[4*offset+2]=span>>8;data[4*offset+3]=span&255;
+    }
+  });
   let revision=-1,last=0;
   function reset(){revision=-1;last=0;}
   function update(time){
@@ -76,8 +60,9 @@ export function rockFilm(sim,maps) {
       const k=index[a],m=4*index[a+1];
       // The cell inside a granite obstruction has no liquid velocity.
       // Let jets around its edge splash across it, losing reach en route.
-      const far=.61*Math.max(spread[k-2],spread[k+2],spread[k+nx+1],spread[k+nx-1],spread[k-nx+1],spread[k-nx-1]);
-      const near=.82*Math.max(spread[k-1],spread[k+1],spread[k+nx],spread[k-nx]);
+      const up=(k+size-nx)%size,down=(k+nx)%size;
+      const far=.61*Math.max(spread[k-2],spread[k+2],spread[down+1],spread[down-1],spread[up+1],spread[up-1]);
+      const near=.82*Math.max(spread[k-1],spread[k+1],spread[down],spread[up]);
       const jet=scale[k]*Math.max(spread[k],near,far);
       const cap=jet+scale[k]*.17*foam[k];
       const wet=peak[k]=first?cap:Math.max(cap,peak[k]-retreat);
@@ -136,11 +121,11 @@ export const rockFilmGLSL=/* glsl */`
   uniform sampler2D rockFilm,runoffMap;
   uniform float coatPhase;
   vec2 coatAt(vec3 p){
-    float y=(p.z-(${lo.toFixed(1)}))/${(hi-lo).toFixed(1)};
+    float y=p.z/${extent}.;
     float stepX=1./float(textureSize(rockFilm,0).x);
     vec4 bank=textureLod(rockFilm,vec2(.5*stepX,y),0.);
-    vec2 span=(256.*bank.rb+bank.ga)*(255./1024.);
-    float u=.5+.5*(p.x+32.-span.x)/max(1.,span.y);
+    vec2 span=(256.*bank.rb+bank.ga)*vec2(255./64.,255./1024.);
+    float u=.5+.5*(p.x+512.-span.x)/max(1.,span.y);
     if(u<=.015||u>=.985)return vec2(0.);
     vec4 trace=textureLod(rockFilm,vec2(mix(stepX,1.,u),y),0.);
     return mix(trace.rg,trace.ba,coatPhase);

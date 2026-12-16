@@ -5,7 +5,8 @@ import * as T from '../node_modules/three/build/three.module.js';
 import {flowGLSL} from './flow-map.js';
 import {rollerGLSL} from './rollers.js';
 import {renderTarget} from './targets.js';
-import {ZMIN,ZMAX,center,width,level,rand,smooth,clamp} from './world.js';
+import {wrap} from './window.js';
+import {center,width,level,rand,smooth,clamp} from './world.js';
 
 // A pressurised crest advances downstream and the exposed film thickens.
 // The two bounded terms and the shorter orbit set the culling envelope.
@@ -75,8 +76,8 @@ export const rollerReliefGLSL=/* glsl */`
   }
 `;
 
-// Roll stations every 62.5 cm along the whole course.
-const columns=36,spacing=.625,origin=ZMIN,rows=Math.ceil((ZMAX-ZMIN)/spacing),visible=56,margin=4;
+// Roll stations every 62.5 cm around the moving eye.
+const columns=36,spacing=.625,origin=-64,rows=128,visible=56,margin=4;
 const slots=/* glsl */`
   uniform highp sampler2D stations;
   uniform float clock;
@@ -138,7 +139,6 @@ const step=/* glsl */`
     // A small moving window caches world-addressed rows. Reproject the
     // slot into the previous window first, including at a camera cut.
     ivec2 cell=ivec2(gl_FragCoord.xy)+ivec2(0,first-${margin});
-    if(cell.y<0||cell.y>=${rows})return;
     ivec2 prev=cell-ivec2(0,previousFirst-${margin});
     float age,life;
     bool rolled;
@@ -151,7 +151,7 @@ const step=/* glsl */`
       nextMotion=texelFetch(motion,prev,0);
       return;
     }
-    vec4 xs=texelFetch(stations,ivec2(0,cell.y),0);
+    vec4 xs=texelFetch(stations,ivec2(0,cell.y&${rows-1}),0);
     vec3 root=source(cell,xs);
     vec2 old=birth?vec2(0.):texelFetch(motion,prev,0).xy;
     vec2 offset=birth?(h.xy-.5)*vec2(1.83*xs.y/float(count),pitch):last.xz+elapsed*old;
@@ -272,7 +272,7 @@ const vertex=/* glsl */`
       vec4 blob=texelFetch(state,slot,0);
       if(blob.w<=0.)return;
       ivec2 cell=slot+ivec2(0,first-${margin});
-      vec3 root=source(cell,texelFetch(stations,ivec2(0,cell.y),0))+blob.xyz;
+      vec3 root=source(cell,texelFetch(stations,ivec2(0,cell.y&${rows-1}),0))+blob.xyz;
       float age,life;
       bool rolled;
       vec3 h=cycle(cell,clock,age,rolled,life);
@@ -495,12 +495,8 @@ const fragment=/* glsl */`
 
 function history(renderer,uniforms,foam,shape,fields){
   const table=new Float32Array(4*rows);
-  for(let j=0;j<rows;j++){
-    const z=origin+(j+.5)*spacing;
-    table.set([center(z),width(z),level(z),level(z+.5)-level(z-.5)],4*j);
-  }
   const grid=new T.DataTexture(table,1,rows,T.RGBAFormat,T.FloatType);
-  grid.needsUpdate=true;
+  const ids=new Float64Array(rows).fill(NaN);
   const height=visible+2*margin;
   const options={depthBuffer:false,type:T.HalfFloatType,count:2,minFilter:T.NearestFilter,magFilter:T.NearestFilter};
   let a=renderTarget(renderer,columns,height,options),b=renderTarget(renderer,columns,height,options);
@@ -522,6 +518,15 @@ function history(renderer,uniforms,foam,shape,fields){
   plane.frustumCulled=false;
   shape.instanceCount=columns*visible;
   return function advance(start,dt,time,fresh){
+    for(let j=start-margin;j<start+visible+margin;j++){
+      const i=wrap(j,rows);
+      if(ids[i]===j)continue;
+      ids[i]=j;
+      const z=origin+(j+.5)*spacing;
+      table.set([center(z),width(z),level(z),level(z+.5)-level(z-.5)],4*i);
+      grid.addUpdateRange(4*i,4);
+      grid.needsUpdate=true;
+    }
     previousFirst.value=fresh?-1000:first.value;
     first.value=start;
     previousTime.value=time-dt;
@@ -549,10 +554,10 @@ function portable(sim,shape,crestAt){
   const p={};
   return function advance(start,dt,time,fresh){
     let live=0;
-    for(let row=Math.max(0,start+(start&1));row<Math.min(rows,start+visible);row+=2){
+    for(let row=start+(start&1);row<start+visible;row+=2){
       for(let i=0;i<nx;i++){
-        const id=row*nx/2+i,slot=id%capacity,k=12*slot;
-        const rate=2.42+.95*seeds[2*id],t=time*rate+seeds[2*id+1];
+        const id=row*nx/2+i,slot=wrap(id,capacity),k=12*slot,seed=wrap(id,total);
+        const rate=2.42+.95*seeds[2*seed],t=time*rate+seeds[2*seed+1];
         const n=Math.floor(t),tick=total*(n+1)+id;
         const birth=fresh||ticks[slot]!==tick;
         if(birth){
@@ -636,7 +641,7 @@ export function makeCrowns(ctx,uniforms,foam,group,crestAt){
     fields.immersion.value=split?1-smooth(-.32,.008,ctx.portPlane?.[1]??0):0;
     // Past this point even the brightest tongue fails the vertex fade.
     if(ctx.params.view!=='natural'||(split?fields.immersion.value>.953:ctx.submerged||ctx.waterline)||
-       start>=rows||start+visible<=0||Math.abs(eye.y-level(eye.z))>18)return;
+       Math.abs(eye.y-level(eye.z))>18)return;
     if(time!==previous||lastRow!==start){
       const lag=time-previous,fresh=previous<0||lag<0||lag>.11;
       advance(start,fresh?0:lag,time,fresh);

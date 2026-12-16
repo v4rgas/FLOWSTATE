@@ -1,4 +1,5 @@
-import {flowGLSL} from './flow-map.js';
+import {wrap} from './window.js';
+import {flowGLSL,streamTexture} from './flow-map.js';
 import {renderTarget} from './targets.js';
 // Persistent sub-cell water detail on the moving river. Transport of froth,
 // entrained air and small-amplitude relief takes place on a finer grid than
@@ -15,14 +16,13 @@ export const filmRestore=.44,airRestore=.53*filmRestore;
 
 export function makeFoam(ctx,uniforms){
   const {renderer,low}=ctx;
-  // The texture shares the hydraulic grid's v coordinate. Economy keeps
-  // 4 rows per metre, High 8, capped by the texture size limit.
-  const {x:ZMIN,y:extent}=ctx.sim.grid.span.value,end=ZMIN+extent;
-  const nx=low?96:240,nz=Math.min(8192,Math.round(extent*(low?4:8))),reach=low?59:96;
+  const grid=ctx.sim.grid,extent=grid.nz,rate=low?4:8;
+  const nx=low?96:240,nz=extent*rate,reach=low?59:96;
   if(!renderer.setRenderTarget || !renderer.extensions.has('EXT_color_buffer_float'))return null;
   function target(){
     const t=renderTarget(renderer,nx,nz,{depthBuffer:false,type:T.HalfFloatType,count:low?1:2});
     if(!low)t.textures[1].format=T.RGFormat;
+    for(const map of t.textures)map.wrapT=T.RepeatWrapping;
     return t;
   }
   let a=target(),b=target(),fresh=true,timeBalance=0,lastClock=-1;
@@ -32,13 +32,13 @@ export function makeFoam(ctx,uniforms){
   let aLo=0,aHi=nz,bLo=0,bHi=nz;
   const band=uniforms.foamBand?.value??new T.Vector2();
   const rowLimits={value:new T.Vector4()};
-  const section=new Float32Array(nz*4);
-  for(let j=0;j<nz;j++){
-    const z=ZMIN+(j+.5)*extent/nz;
-    section.set([center(z),width(z),center(z+.5)-center(z-.5),width(z+.5)-width(z-.5)],j*4);
-  }
-  const param=new T.DataTexture(section,1,nz,T.RGBAFormat,T.FloatType);
-  param.needsUpdate=true;
+  const param=new T.DataTexture(new Float32Array(nz*4),1,nz,T.RGBAFormat,T.FloatType);
+  streamTexture(grid,param,rate,(section,row,begin,count)=>{
+    for(let j=0;j<count;j++){
+      const z=begin+(j+.5)/rate;
+      section.set([center(z),width(z),center(z+.5)-center(z-.5),width(z+.5)-width(z-.5)],(row+j)*4);
+    }
+  });
   const previous={value:null},step={value:tick},clock={value:0},reset={value:true};
   const eddyState={value:null},eddy=low?null:{value:null};
   const packets=uniforms.wavePackets.value;
@@ -65,7 +65,7 @@ export function makeFoam(ctx,uniforms){
       uniform bool reset;
       uniform float stepSize,clock,peak;
       uniform vec4 floatPair;
-      uniform vec4 rowLimits; // safe prior UV range, current pixel range
+      uniform vec4 rowLimits; // prior and current world row intervals
       const vec2 pixel=vec2(1./${nx}.,1./${nz}.);
       const float dz=${extent.toFixed(1)}/${nz}.;
       const float meters=${extent.toFixed(1)};
@@ -76,7 +76,8 @@ export function makeFoam(ctx,uniforms){
         #endif
         // Clear rows left behind by this target's previous use in the
         // same draw. Do no texture work there, even on the first pass.
-        if(gl_FragCoord.y<rowLimits.z||gl_FragCoord.y>=rowLimits.w){
+        float row=rowLimits.z+mod(gl_FragCoord.y-rowLimits.z,${nz}.);
+        if(row>=rowLimits.w){
           gl_FragColor=vec4(0.);
           return;
         }
@@ -90,7 +91,7 @@ export function makeFoam(ctx,uniforms){
         vec4 xs=texture2D(section,vec2(.5,v.y));
         float u=v.x*2.-1.;
         float dx=2.*xs.y*pixel.x;
-        vec2 s=vec2(xs.x+u*xs.y,meters*v.y+${ZMIN.toFixed(1)});
+        vec2 s=vec2(xs.x+u*xs.y,row*dz);
         vec4 gust=texture2D(atlas,s*vec2(.133,.090)-clock*vec2(.059,.282));
         vec2 vortices=vec2(gust.g-.5,.5-gust.r)*vec2(1.27,1.10)*tke;
         float bend=xs.z+xs.w*u;
@@ -115,7 +116,8 @@ export function makeFoam(ctx,uniforms){
         vec2 back=v-stepSize*vec2((vel.x-bend*vel.y)/(2.*xs.y),vel.y/meters);
         // Check the actual departure point.
         // New or uncovered rows take the same local seed as a fresh solve.
-        bool seed=reset||back.y<rowLimits.x||back.y>rowLimits.y;
+        float source=row+(back.y-v.y)*${nz}.;
+        bool seed=reset||source<rowLimits.x||source>rowLimits.y;
         vec4 prior=seed?vec4(0.):texture2D(previous,back);
         vec2 wake=texture2D(wakeMask,uv0+(gust.rg-.5)*vec2(.015,.00087)).rg;
         float speed=length(vel);
@@ -254,10 +256,11 @@ export function makeFoam(ctx,uniforms){
   // virtual edges continuous even as the real rows clip to the texture.
   function selectBand(){
     const view=ctx.camera;
-    band.set(ZMIN-32,end+32);
+    const begin=grid.zmin,end=begin+extent;
+    band.set(begin,end);
     if(!view?.isPerspectiveCamera)return band.y;
     const eye=view.matrixWorld.elements,z=eye[14],scale=view.projectionMatrix.elements[5];
-    if(!(z>ZMIN-96&&z<end+96&&scale>0&&Number.isFinite(eye[13])))return band.y;
+    if(!(z>begin-96&&z<end+96&&scale>0&&Number.isFinite(eye[13])))return band.y;
     const altitude=Math.abs(eye[13]-level(z));
     // Tall overlooks and telephoto views resolve distant foam. Widen
     // gradually so a zoom never switches an entire river on in one tick.
@@ -315,8 +318,8 @@ export function makeFoam(ctx,uniforms){
     if(fresh)older.set(packets);
     const solveEnd=selectBand();
     // Keep at least one valid seed row, invisible under the fade.
-    const lo=Math.min(nz-1,Math.max(0,Math.floor((band.x-ZMIN)*nz/extent)));
-    const hi=Math.max(lo+1,Math.min(nz,Math.ceil((solveEnd-ZMIN)*nz/extent)));
+    const lo=Math.max(grid.zmin*rate,Math.floor(band.x*rate));
+    const hi=Math.max(lo+1,Math.min((grid.zmin+extent)*rate,Math.ceil(solveEnd*rate)));
     const old=renderer.getRenderTarget();
     // A fixed number of interpolation and diffusion operations per second
     // keeps the residence time of a foam patch independent of display Hz.
@@ -333,13 +336,18 @@ export function makeFoam(ctx,uniforms){
       }
       previous.value=a.texture;reset.value=fresh;
       if(!low)eddyState.value=a.textures[1];
-      // A neighbour tap plus linear filtering reaches 1.5 rows either
-      // side of the departure point. Real domain ends use clamp-to-edge.
-      rowLimits.value.set(aLo?(aLo+2)/nz:-1,aHi<nz?(aHi-2)/nz:2,lo,hi);
+      // Keep history in physical slots. Split the scissor, never the
+      // backtrace, so linear filtering crosses the wrap without a seam.
+      rowLimits.value.set(aLo+2,aHi-2,lo,hi);
       const first=Math.min(lo,bLo),last=Math.max(hi,bHi);
+      const offset=wrap(first,nz),length=Math.min(nz,last-first);
       b.scissorTest=true;
-      b.scissor.set(0,first,nx,last-first);
-      renderer.setRenderTarget(b);renderer.render(plane,camera);
+      function draw(y,height){
+        b.scissor.set(0,y,nx,height);
+        renderer.setRenderTarget(b);renderer.render(plane,camera);
+      }
+      draw(offset,Math.min(nz-offset,length));
+      if(offset+length>nz)draw(0,offset+length-nz);
       const oldTarget=a;a=b;b=oldTarget;
       bLo=aLo;bHi=aHi;aLo=lo;aHi=hi;
       fresh=false;

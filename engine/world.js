@@ -380,8 +380,10 @@ export function course(seed=1) {
 const query = new URLSearchParams(globalThis.location?.search ?? '');
 export const river = course(Number(query.get('seed')??1)|0);
 export const {center,width,level,rapids,ground,depth,curvature} = river;
-export const ZMIN=-64, ZMAX=320;
-export const rocks = river.rocksNear(ZMIN,ZMAX);
+// The put-in is the only closed boundary. Launch fixtures use these
+// rocks. Runtime queries always use the moving range.
+export const ZMIN=-64;
+export const rocks=river.rocksNear(ZMIN,160);
 
 // Collision rows follow the hull independently of the render loop, so
 // headless paddlers and a restart see the same rocks. Include the whole

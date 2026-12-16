@@ -3,10 +3,12 @@ import {gravityGLSL} from './breeze.js'
 import {waveBands} from './spectrum.js'
 import * as THREE from '../node_modules/three/build/three.module.js'
 import {rollerGLSL} from './rollers.js'
-import { center, width, level, rapids, ZMIN, ZMAX, rocks, rand, clamp, smooth, noise } from './world.js'
+import { center, width, level, rapids, river, rand, clamp, smooth, noise } from './world.js'
 import {shoreGain} from './swash.js'
 import {makeSpindrift} from './spindrift.js'
 import {createChine,sprayArc} from './chine.js'
+
+import {extent,wrap} from './window.js'
 
 const TAU = Math.PI * 2
 // Fine spray drifts down the heading of the longest wind band.
@@ -15,16 +17,12 @@ const windX = Math.sin(waveBands[0].heading), windZ = Math.cos(waveBands[0].head
 // Match the bank taper in the surface vertex shader. The channel mapping
 // is fixed, so interpolate quarter-metre samples instead of rerunning the
 // entire terrain profile for every leaf and strand of foam on every frame.
-const banks = new Float32Array(((ZMAX-ZMIN)*4+1)*2)
-for (let i=0;i<banks.length;i+=2) {
-  banks[i] = center(ZMIN+i/8)
-  banks[i+1] = width(ZMIN+i/8)
-}
+const banks=new Float32Array(extent*8)
 function shoreline(x,z) {
-  const q = clamp((z-ZMIN)*4,0,banks.length/2-1.001)
-  const i = Math.floor(q), k = i*2, t = q-i
-  const mid = banks[k]+t*(banks[k+2]-banks[k])
-  const half = banks[k+1]+t*(banks[k+3]-banks[k+1])
+  const q=z*4,i=Math.floor(q),k=wrap(i*2,banks.length),t=q-i
+  const next=(k+2)%banks.length
+  const mid=banks[k]+t*(banks[next]-banks[k])
+  const half=banks[k+1]+t*(banks[next+1]-banks[k+1])
   return shoreGain(x-mid,half)
 }
 
@@ -526,7 +524,7 @@ function raptors(group) {
   // The thermal rides 70 m ahead of the eye so the pair stays overhead
   // along the whole descent.
   return (time, eyeZ) => {
-    const z0 = clamp(eyeZ+70, ZMIN, ZMAX), x0 = center(z0), y0 = level(z0)
+    const z0 = eyeZ+70, x0 = center(z0), y0 = level(z0)
     for (let i = 0; i < birds.length; i++) {
       const {body, pos} = birds[i]
       const a = time * (.14 + .031 * i) + i * .49
@@ -621,44 +619,57 @@ export function createEffects(ctx) {
   // Sample the rotated ellipsoid's waterline, including its surface normal.
   // The upstream face sheds spray and both shoulders feed the wake.
   const sites = [], breaking = [], lee = []
-  for (const r of rocks) {
-    if (r.rx < .38 || r.y + r.ry < level(r.z) - .05) continue
-    if (Math.abs(r.x - center(r.z)) > width(r.z) * .98) continue
-    const s = Math.sin(r.rot), c = Math.cos(r.rot)
-    const section = Math.sqrt(1 - Math.min(.85, ((level(r.z)-r.y)/r.ry)**2))
-    for (let i = -5; i <= 5; i++) {
-      const ux = Math.sin(i*.39), uz = -Math.cos(i*.39)
-      const a = (c*ux-s*uz)/r.rx, b = (s*ux+c*uz)/r.rz
-      const d = section / Math.hypot(a,b) + .09
-      const x = r.x + ux*d, z = r.z + uz*d
-      if (Math.abs(x - center(z)) < width(z) * .99) {
-        const len = Math.hypot(a/r.rx,b/r.rz)
-        const site = { x, z, ux:(c*a/r.rx+s*b/r.rz)/len, uz:(c*b/r.rz-s*a/r.rx)/len }
-        sites.push(site)
-        if (rapids(z)>.21) {
-          sim.sample(x+site.ux*.17,z+site.uz*.17,sample)
-          const weight = smooth(.03,.3,sample.depth)*smooth(.55,4.2,Math.hypot(sample.vx,sample.vz))
-          // Keep a small chance of spray even at a low-flow site so rising
-          // discharge can reactivate it later.
-          const count = 1 + Math.round(weight*Math.min(5,r.rx*4)*(Math.abs(i)>=3?1.8:1))
-          for (let j=0; j<count; j++) breaking.push(site)
-        }
-        if (Math.abs(i) === 4) {
-          const tailZ = z + r.rz*.36
-          if (Math.abs(x-center(tailZ)) < width(tailZ)*.94) {
-            const source = {x,z:tailZ,ux,scale:Math.min(r.rx,1.6)}
-            lee.push(source)
-            if (r.rx>.85) lee.push(source)
+  sim.grid.onRows((begin,end)=>{
+    for(let i=begin*4;i<end*4;i++){
+      const k=wrap(i*2,banks.length)
+      banks[k]=center(i/4)
+      banks[k+1]=width(i/4)
+    }
+    const first=sim.grid.zmin
+    for(const list of [sites,breaking,lee]){
+      let n=0
+      for(const p of list)if(p.source>=first&&p.source<first+extent)list[n++]=p
+      list.length=n
+    }
+    for (const r of river.rocksNear(begin,end)) {
+      if (r.rx < .38 || r.y + r.ry < level(r.z) - .05) continue
+      if (Math.abs(r.x - center(r.z)) > width(r.z) * .98) continue
+      const s = Math.sin(r.rot), c = Math.cos(r.rot)
+      const section = Math.sqrt(1 - Math.min(.85, ((level(r.z)-r.y)/r.ry)**2))
+      for (let i = -5; i <= 5; i++) {
+        const ux = Math.sin(i*.39), uz = -Math.cos(i*.39)
+        const a = (c*ux-s*uz)/r.rx, b = (s*ux+c*uz)/r.rz
+        const d = section / Math.hypot(a,b) + .09
+        const x = r.x + ux*d, z = r.z + uz*d
+        if (Math.abs(x - center(z)) < width(z) * .99) {
+          const len = Math.hypot(a/r.rx,b/r.rz)
+          const site = { source:r.z, x, z, ux:(c*a/r.rx+s*b/r.rz)/len, uz:(c*b/r.rz-s*a/r.rx)/len }
+          sites.push(site)
+          if (rapids(z)>.21) {
+            sim.sample(x+site.ux*.17,z+site.uz*.17,sample)
+            const weight = smooth(.03,.3,sample.depth)*smooth(.55,4.2,Math.hypot(sample.vx,sample.vz))
+            // Keep a small chance of spray even at a low-flow site so rising
+            // discharge can reactivate it later.
+            const count = 1 + Math.round(weight*Math.min(5,r.rx*4)*(Math.abs(i)>=3?1.8:1))
+            for (let j=0; j<count; j++) breaking.push(site)
+          }
+          if (Math.abs(i) === 4) {
+            const tailZ = z + r.rz*.36
+            if (Math.abs(x-center(tailZ)) < width(tailZ)*.94) {
+              const source = {source:r.z,x,z:tailZ,ux,scale:Math.min(r.rx,1.6)}
+              lee.push(source)
+              if (r.rx>.85) lee.push(source)
+            }
           }
         }
       }
     }
-  }
-  // Spray and foam need a source only within drawing range of the eye.
-  // Keep the sites in downstream order and draw from that window, so
-  // every rapid the eye passes gets the full particle budget.
-  const byZ = (a,b) => a.z-b.z
-  sites.sort(byZ); breaking.sort(byZ)
+    // Spray and foam need a source only within drawing range of the eye.
+    // Keep the sites in downstream order and draw from that window, so
+    // every rapid the eye passes gets the full particle budget.
+    const byZ = (a,b) => a.z-b.z
+    sites.sort(byZ); breaking.sort(byZ)
+  })
   function firstAt(list,z) {
     let lo=0, hi=list.length
     while (lo<hi) { const m=(lo+hi)>>1; if (list[m].z<z) lo=m+1; else hi=m }
@@ -700,7 +711,6 @@ export function createEffects(ctx) {
   // whether a roller is there, so every rapid sheds spills.
   function spill(p,dt,init) {
     const z=eye.z-6+52*spillRng()
-    if (z<ZMIN || z>ZMAX) return false
     const x=center(z)+(spillRng()-.5)*1.52*width(z)
     if (!visible(x,level(z),z,46)) return false
     sampleSurface(x,z)
@@ -1170,7 +1180,7 @@ export function createEffects(ctx) {
       if (p.age>=p.life) {
         // Seed within 34 m downstream of the eye. A leaf landing in a
         // rapid is lost in the foam, so retry soon instead.
-        p.z=clamp(eye.z-4+leafRng()*34,ZMIN,ZMAX)
+        p.z=eye.z-4+leafRng()*34
         p.x=center(p.z)+width(p.z)*(leafRng()-.5)*1.73
         p.phase=TAU*leafRng()
         p.spin=(leafRng()-.5)*.82
@@ -1186,7 +1196,7 @@ export function createEffects(ctx) {
       const dx=Math.sin(p.phase), dz=Math.cos(p.phase)
       const u=p.age/p.life
       const alpha=smooth(0,.07,u)*(1-smooth(.81,1,u))
-      if (visible(p.x,0,p.z,35) && alpha>.02) {
+      if (visible(p.x,level(p.z),p.z,35) && alpha>.02) {
         let y=level(p.z)+sample.wave+.008, dy=-dz*.006
         leaves.put(n++,p.x,y,p.z,dx,dy,dz,p.size*.39,p.size,alpha,p.seed,sample.turbulence,speed)
       }
@@ -1213,7 +1223,7 @@ export function createEffects(ctx) {
       // the drawing range, inside the course.
       const reach = low ? 84 : 122
       const site = random() < .5 ? nearby(sites, reach, random) : null
-      const lo = Math.max(ZMIN, eye.z-.3*reach), hi = Math.min(ZMAX, eye.z+reach)
+      const lo = eye.z-.3*reach, hi=eye.z+reach
       if (site) {
         const offset = random()*.55
         p.x = site.x + site.ux*offset
