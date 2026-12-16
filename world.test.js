@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {course,corridor,difficulty,flowGain,lineSlope,sectionTypes} from './engine/world.js'
+import {course,corridor,difficulty,flowGain,jetScale,lineSlope,sectionTypes} from './engine/world.js'
 
 const seeds=Array.from({length:24},(_,i)=>i*7919+3)
 const length=1500
@@ -78,21 +78,36 @@ test('the first kilometre has a clear line and room for the hull',()=>{
   }
 })
 
-test('the corridor narrows and the river gets rockier downstream',()=>{
+test('difficulty grows without a ceiling as the corridor narrows and closes',()=>{
   assert.equal(corridor(0),2)
+  assert.ok(2*corridor(5500)<.68&&corridor(5500)>0)
   assert.ok(corridor(length)<1.5&&corridor(1e4)===0)
   for(let z=1;z<1e15;z*=2){
     assert.ok(difficulty(2*z)>difficulty(z))
     assert.ok(flowGain(2*z)>flowGain(z))
     if(z>1500)assert.ok(difficulty(2*z)-difficulty(z)>.4)
+    if(z>1e4)assert.ok(jetScale(flowGain(2*z))>jetScale(flowGain(z)))
   }
-  let early=0,late=0
-  for(const seed of seeds){
-    const c=course(seed)
-    early+=c.rocksNear(0,500).length
-    late+=c.rocksNear(1000,1500).length
+})
+
+test('steep technical sections and boulder density keep increasing past 10 km',()=>{
+  const rivers=seeds.map(course)
+  const technical=new Set(['ledge','garden','narrows'])
+  let prior=[0,0,0]
+  for(const z of [0,4000,10000,20000]){
+    let hard=0,total=0,drop=0,rocks=0
+    for(const c of rivers){
+      const sections=c.sectionsIn(z,z+1000)
+      hard+=sections.filter(s=>technical.has(s.type)).length
+      total+=sections.length
+      drop+=c.level(z)-c.level(z+1000)
+      rocks+=c.rocksNear(z,z+1000).length
+    }
+    // Individual pools stay easy. Compare like-sized stretches across seeds.
+    const next=[hard/total,drop,rocks]
+    assert.ok(next.every((x,i)=>x>prior[i]),`difficulty at ${z} m`)
+    prior=next
   }
-  assert.ok(late>early)
 })
 
 test('the river stays continuous after 10 km, including after eviction',()=>{

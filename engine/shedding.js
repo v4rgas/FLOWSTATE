@@ -3,7 +3,7 @@
 // depth arrays. Scale each oscillator with the incident velocity and the
 // cross-stream width. Geometry and its derivatives are built only once.
 // https://doi.org/10.1029/2024WR038282
-import {flowGain,clamp,smooth,level,width,center} from './world.js';
+import {flowGain,jetScale,clamp,smooth,level,width,center} from './world.js';
 
 const tau=2*Math.PI, k=tau/4.2;
 function shedRate(speed,diameter){
@@ -76,7 +76,7 @@ function makeOscillators(obs,idx,data,nx,dx,psi,depth){
       for(let i=lo;i<hi;i++)h+=depth[j*nx+i];
       const p=j*(nx+1),volume=60*flow*gain*(psi[p+hi]-psi[p+lo]);
       const U=volume/(dx[j]*Math.max(.12*(hi-lo),h));
-      const speed=13*Math.tanh(U/13);
+      const jet=13*jetScale(gain),speed=jet*Math.tanh(U/jet);
       // One clock keeps the wake in phase across page boundaries.
       const angle=time*tau*shedRate(speed,d);
       const above=top,H=h/(hi-lo);

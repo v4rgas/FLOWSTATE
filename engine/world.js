@@ -83,6 +83,9 @@ export const lineSlope = .25;
 export const difficulty = z => Math.log1p(max(0,z)/1500);
 // Tributaries add discharge smoothly as the catchment grows.
 export const flowGain = z => 1+.32*difficulty(z)**2;
+// Keep the thin-film velocity limiter above the main flow. Once
+// discharge doubles, allow faster jets as the available head rises.
+export const jetScale = gain => Math.sqrt(max(1,gain/2));
 // Half width of the rock-free corridor around the planned line, m. The
 // hull is 0.68 m in beam and 2.76 m long.
 // Negative clearance gradually admits larger rocks across the line.
