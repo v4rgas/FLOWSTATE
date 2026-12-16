@@ -83,11 +83,10 @@ export const lineSlope = .25;
 export const difficulty = z => 1-exp(-max(0,z)/1500);
 // Half width of the rock-free corridor around the planned line, m. The
 // hull is 0.68 m in beam and 2.76 m long.
-export const corridor = z => 2-1.1*difficulty(z);
+export const corridor = z => Math.max(.9,2-1.1*difficulty(z));
 
-export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
+export function course(seed=1) {
   seed |= 0;
-  const zmax = finish+tail;
   const sections = [];
   const between = (r,[a,b]) => a+(b-a)*r();
   // Phase of the meander and bank wobble, so seeds look different.
@@ -105,14 +104,15 @@ export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
   // and the previous section, so the chain extends forward on demand.
   function make(i) {
     const prev = sections[i-1];
-    const r = rand(hash(seed,i,1));
+    const id=prev?prev.i+1:0;
+    const r = rand(hash(seed,id,1));
     const z0 = prev ? prev.z1 : -200;
     const d = difficulty(z0);
     const type = prev ? pick(r,prev.type,d) : 'pool';
     const t = TYPES[type];
     const len = prev ? between(r,t.len) : 200+between(r,[30,42]);
     // Harder reaches are steeper and rockier.
-    const s = {i, type, z0, z1:z0+len, d, level0: prev ? undefined : 0,
+    const s = {i:id, type, z0, z1:z0+len, d, level0: prev ? undefined : 0,
       w: between(r,t.w), depth: t.depth*(.92+.16*r()),
       g: between(r,t.g)*(1+.6*d), r: between(r,t.r),
       density: t.rocks*(1+1.6*d), knots: null, rocks: null};
@@ -140,6 +140,7 @@ export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
   }
   // Index of the section that holds z.
   function index(z) {
+    if(sections[0]?.i && z<sections[0].z1)sections.length=0;
     ensure(z);
     let lo=0, hi=sections.length-1;
     while (lo<hi) {
@@ -245,7 +246,7 @@ export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
     while (k>0&&!sections[k-1].knots) k--;
     for (;k<i;k++) knots(k);
     const prev = i ? sections[i-1].knots : null;
-    const r=rand(hash(seed,i,2));
+    const r=rand(hash(seed,s.i,2));
     const list = prev ? [prev[prev.length-1]] : [[s.z0,0],[-30,0],[12,0]];
     for (;;) {
       const [z,l]=list[list.length-1];
@@ -282,7 +283,7 @@ export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
     if (s.rocks) return s.rocks;
     ensure(s.z1+40);
     knots(i+1);
-    const r=rand(hash(seed,i,3)), list=[];
+    const r=rand(hash(seed,s.i,3)), list=[];
     // Keep the hull's corridor clear. Check its whole length either side
     // of the rock, since the boat can be yawed along the line.
     function clear(x,z,radius,top) {
@@ -349,17 +350,23 @@ export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
     }
     return out;
   }
-  return {seed,zmin,zmax,finish,center,curvature,width,level,rapids,ground,depth,
+  // Keep two upstream sections for the gradient blend and rock overlap.
+  // Cache both integrals before dropping their predecessors. A restart or
+  // seek outside the cache replays the same chain from the seed.
+  function forgetBefore(z) {
+    const cut=index(z)-2;
+    if(cut<=0)return;
+    levelStart(cut+1);
+    knots(cut);
+    sections.splice(0,cut);
+  }
+  return {seed,forgetBefore,center,curvature,width,level,rapids,ground,depth,
     line,offset,corridor,difficulty,rocksNear,sectionsIn,section:z=>sectionsIn(z,z+1e-3)[0]};
 }
 
-// The active course. ?seed=N picks it in the browser, ?length=M sets the
-// finish in metres. The defaults keep tests and links reproducible.
+// ?seed=N selects a reproducible river.
 const query = new URLSearchParams(globalThis.location?.search ?? '');
-export const river = course(Number(query.get('seed')??1)|0,
-  {finish:Number(query.get('length')??1500)});
-export const ZMIN = river.zmin, ZMAX = river.zmax, FINISH = river.finish;
+export const river = course(Number(query.get('seed')??1)|0);
 export const {center,width,level,rapids,ground,depth,curvature} = river;
-// Every boulder on the finite range. Streaming code should call
-// river.rocksNear(z0,z1) instead.
+export const ZMIN=-64, ZMAX=320;
 export const rocks = river.rocksNear(ZMIN,ZMAX);

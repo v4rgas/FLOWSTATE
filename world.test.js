@@ -6,7 +6,7 @@ const seeds=Array.from({length:24},(_,i)=>i*7919+3)
 const length=1500
 
 test('a seed always builds the same course, whatever the query order',()=>{
-  const a=course(42,{finish:length}),b=course(42,{finish:length})
+  const a=course(42),b=course(42)
   // Ask b for a far window first, then the whole range.
   const far=b.rocksNear(900,1000)
   assert.deepEqual(a.rocksNear(900,1000),far)
@@ -16,12 +16,12 @@ test('a seed always builds the same course, whatever the query order',()=>{
     assert.equal(a.level(z),b.level(z))
     assert.equal(a.line(z),b.line(z))
   }
-  assert.notDeepEqual(course(43,{finish:length}).rocksNear(0,200),a.rocksNear(0,200))
+  assert.notDeepEqual(course(43).rocksNear(0,200),a.rocksNear(0,200))
 })
 
 test('centre, width and level are continuous and the surface only falls',()=>{
   for(const seed of seeds.slice(0,8)){
-    const c=course(seed,{finish:length})
+    const c=course(seed)
     const h=.05
     let pc=c.center(-60),pw=c.width(-60),pl=c.level(-60)
     for(let z=-60+h;z<length+60;z+=h){
@@ -39,7 +39,7 @@ test('centre, width and level are continuous and the surface only falls',()=>{
 test('every section type appears and gradients stay in bounds',()=>{
   const seen=new Set()
   for(const seed of seeds){
-    const c=course(seed,{finish:length})
+    const c=course(seed)
     for(const s of c.sectionsIn(0,length)){
       seen.add(s.type)
       if(s.ledge)assert.ok(s.ledge.h<=1.2&&s.ledge.h>0)
@@ -60,7 +60,7 @@ test('every section type appears and gradients stay in bounds',()=>{
 
 test('the planned line stays in the channel, turns gently and no boulder blocks it',()=>{
   for(const seed of seeds){
-    const c=course(seed,{finish:length})
+    const c=course(seed)
     const rocks=c.rocksNear(-20,length+20)
     for(let z=0;z<length;z+=.5){
       const w=c.width(z),o=c.offset(z)
@@ -82,9 +82,34 @@ test('the corridor narrows and the river gets rockier downstream',()=>{
   assert.ok(corridor(length)<1.5&&corridor(1e6)>.89)
   let early=0,late=0
   for(const seed of seeds){
-    const c=course(seed,{finish:length})
+    const c=course(seed)
     early+=c.rocksNear(0,500).length
     late+=c.rocksNear(1000,1500).length
   }
   assert.ok(late>early)
+})
+
+test('the river stays continuous and runnable after 10 km, including after eviction',()=>{
+  for(const seed of seeds.slice(0,8)){
+    const c=course(seed),reference=course(seed)
+    for(let z=0;z<9900;z+=320)c.forgetBefore(z)
+    const rocks=c.rocksNear(10000,10512)
+    assert.deepEqual(rocks,reference.rocksNear(10000,10512))
+    for(let z=10000;z<10512;z+=.25){
+      assert.equal(c.line(z),reference.line(z))
+      assert.equal(c.level(z),reference.level(z))
+      assert.ok(corridor(z)>=.9&&Math.abs(c.offset(z))+corridor(z)<c.width(z))
+      assert.ok(Math.abs(c.center(z+.25)-c.center(z))<.7*.25)
+      assert.ok(Math.abs(c.width(z+.25)-c.width(z))<1.5*.25)
+      const grade=(c.level(z)-c.level(z+.25))/.25
+      assert.ok(grade>=0&&grade<.72)
+    }
+    for(const r of rocks){
+      if(r.y+r.ry<c.level(r.z)-.45)continue
+      const radius=Math.max(r.rx,r.rz)
+      for(let z=r.z-radius;z<=r.z+radius;z+=.25)
+        assert.ok(Math.abs(r.x-c.line(z))-radius>=corridor(z))
+    }
+    assert.deepEqual(c.rocksNear(0,96),reference.rocksNear(0,96))
+  }
 })

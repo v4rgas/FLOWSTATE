@@ -1,10 +1,9 @@
 import * as T from '../node_modules/three/build/three.module.js';
-import { center, level, width, clamp, smooth, rocks, ground, FINISH } from './world.js';
+import { center, level, width, clamp, smooth, rocks, ground } from './world.js';
 
 import { buildBoat } from './paddler.js';
 import { stepHull, sampleFlow, collide, waterState, contactState } from './paddling.js';
-// The run starts in the calm pool at the head of the course and ends at
-// the end of the reach, FINISH metres downstream.
+// Start in the calm pool at the head of the course.
 const origin=0;
 // A contact that cuts the hull's speed along its keel by more than this,
 // in m/s, throws the paddler out over the bow. Thigh braces hold through
@@ -130,7 +129,7 @@ export function createGame(ctx,input) {
   // rider's seat point and its velocity, m and m/s.
   const swim={x:0,y:0,z:0,vx:0,vy:0,vz:0,afloat:false,since:0};
   const lateral=new T.Vector3(),pose=new T.Quaternion(),flowAt={};
-  // Run time, the outcome {outcome:'finish'|'swim'|'capsize',time} once decided, and
+  // Run time, the outcome {outcome:'swim'|'capsize',time} once decided, and
   // the last water entry of the swimmer.
   let clock,result,splash,ejected,capsized;
   let speed,impact;
@@ -512,8 +511,6 @@ export function createGame(ctx,input) {
         sim.disturb(x+(oldX-x)*f-trail*sx+edge*sz,z+(oldZ-z)*f-trail*sz-edge*sx,strength,footprint);
       }
     }
-    // A paddler still in the boat at the end of the reach has finished.
-    if(z>FINISH&&!result&&!ejected)result={outcome:'finish',time:clock};
     chase(dt);
     api.elapsed+=dt;
     if(!result)clock+=dt;
