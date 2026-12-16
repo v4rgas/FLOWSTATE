@@ -19,6 +19,28 @@ const hull={
   restitution:.15, // polyethylene on granite barely bounces
   friction:.35     // wet plastic sliding on rock
 }
+// Roll about the keel, positive with the port side up like three.js
+// rotation.z, so a lean to starboard is positive.
+const heel={
+  inertia:14,      // kg m²: the paddler's mass sits 0.3 m over the keel, plus added inertia
+  drag:[10,15],     // N m/(rad/s) and N m/(rad/s)² of the hull and the paddler's body
+  righting:70,     // peak righting moment, N m: 7 cm of arm under 100 kg
+  vanish:1.13,     // the righting moment peaks at half this and vanishes here, rad (65°)
+  hip:[400,40,60], // the hips drive the hull toward the lean: N m/rad, N m/(rad/s), and
+                   // at most 60 N m, under the peak righting moment, so a lean alone
+                   // never rolls the hull past it
+  edge:.5,         // the hips aim here at full lean, rad. Against the righting moment the hull settles near 21°
+  keel:.2,         // the water's side force acts this far below the centre of mass, m
+  trip:120,        // beyond this torque, N m, the hull skids sideways instead of tripping harder
+  carve:8          // N m per (m/s)² of surge with the hull on its side: the lowered chine carves
+}
+// The hull and paddler right themselves up to `vanish`, then roll on
+// toward upside down. N m, positive toward port up.
+function righting(a){
+  const {righting:peak,vanish}=heel,b=Math.abs(a)
+  return b<vanish?-peak*Math.sin(Math.PI*a/vanish):
+    .6*peak*Math.sign(a)*Math.sin(Math.PI*(b-vanish)/(Math.PI-vanish))
+}
 // Strip theory: each strip resists the sideways water speed at its own
 // station. The current under the bow and the stern differs across an eddy
 // line, so it turns the hull. Arms are metres forward of the cockpit, at
@@ -35,7 +57,8 @@ const bladeDrag=.5*1000*1.2*.09
 export const strength=300
 const resist=([linear,quadratic],v)=>v*(linear+quadratic*Math.abs(v))
 
-// Advance `body` {x,z,vx,vz,yaw,turn} by dt seconds. `water.flow[i]` {vx,vz}
+// Advance `body` {x,z,vx,vz,yaw,turn,roll,rollRate,lean} by dt seconds.
+// `lean` in [-1,1] is the paddler's hip input, positive to starboard. `water.flow[i]` {vx,vz}
 // is the current under strip i and `water.bed[i]` {load,bx,bz} the bed
 // under it (see sampleFlow). `water.plow` is the bow's wave resistance. `water.gx,gz` is the gradient of the water
 // surface under the hull. `blade` {x,z,wet} is the wet blade face in world
@@ -53,14 +76,22 @@ export function stepHull(body,dt,water,blade){
   // A bow buried in a wave crest pushes that water aside like a blunt
   // plate: water.plow is ½ρC_d·B·d in N/(m/s)² for the buried depth d.
   let fu=-resist(hull.surge,surge)-water.plow*surge*Math.abs(surge),fv=0
-  let torque=-resist(hull.yaw,body.turn)
+  // On edge, the bow and stern lift their rocker out of the water and
+  // the lowered chine carves the hull toward its side.
+  const edge=Math.sin(body.roll)
+  let torque=-resist(hull.yaw,body.turn)-heel.carve*edge*surge*Math.abs(surge)
   for(let i=0;i<strips.length;i++){
     const [arm,share]=strips[i],{vx,vz}=water.flow[i]
     const slip=(body.vx-vx)*c-(body.vz-vz)*s+body.turn*arm
-    const f=-share*resist(hull.sway,slip)
+    const f=-share*(i===1?1:1-.5*Math.abs(edge))*resist(hull.sway,slip)
     fv+=f
     torque+=arm*f
   }
+  // The side force acts below the centre of mass and trips the hull
+  // toward the side the water pushes it to. Edged the other way, the
+  // rounded bottom meets the water and the lever arm vanishes. Caught on
+  // the low chine, it grows.
+  let roll=clamp(1+2*edge*Math.sign(fv),0,2)*heel.trip*Math.tanh(heel.keel*fv/heel.trip)
   // The hull slides down the water surface like a block on a slope, so it
   // outruns the current down a drop and climbs the face of a standing wave.
   // Where the bed is shallower than the keel, the gravel carries part of
@@ -95,17 +126,31 @@ export function stepHull(body,dt,water,blade){
     for(let i=1;i<strips.length;i++)if(Math.abs(strips[i][0]-along)<Math.abs(strips[near][0]-along))near=i
     const {vx,vz}=water.flow[near]
     const ux=blade.vx+body.vx+body.turn*rz-vx,uz=blade.vz+body.vz-body.turn*rx-vz
-    const uy=blade.vy
+    // A flat blade braces: the arms lock it to the hull, so it moves with the roll.
+    const side=rx*c-rz*s,uy=blade.vy+blade.ny*blade.ny*body.rollRate*side
     const across=ux*blade.nx+uy*blade.ny+uz*blade.nz
     const k=clamp(-bladeDrag*blade.wet*across*Math.hypot(ux,uy,uz),-strength,strength)
     const fx=k*blade.nx,fz=k*blade.nz
     fu+=fx*s+fz*c
     fv+=fx*c-fz*s
     torque+=rz*fx-rx*fz
+    roll+=side*k*blade.ny
   }
   const au=fu/hull.surgeMass,av=fv/hull.swayMass
   body.vx+=dt*(au*s+av*c)
   body.vz+=dt*(au*c-av*s)
+  // Righting on the local water slope (a 0.68 m beam follows waves only
+  // partly), hip torque toward the lean and roll damping. Integrate them
+  // implicitly in their linear part: a stiff roll under quadratic drag
+  // rings up at 120 Hz otherwise.
+  const tilt=body.roll-.61*Math.atan(water.gx*c-water.gz*s)
+  const [k,d,cap]=heel.hip,hip=k*(heel.edge*body.lean-body.roll)-d*body.rollRate
+  const held=Math.abs(hip)<cap,b=Math.abs(tilt)<heel.vanish
+  roll+=righting(tilt)+clamp(hip,-cap,cap)-resist(heel.drag,body.rollRate)
+  const stiff=(held?k:0)+(b?Math.max(0,heel.righting*Math.PI/heel.vanish*Math.cos(Math.PI*tilt/heel.vanish)):0)
+  const damp=(held?d:0)+heel.drag[0]+2*heel.drag[1]*Math.abs(body.rollRate)
+  body.rollRate+=dt*roll/(heel.inertia+dt*damp+dt*dt*stiff)
+  body.roll+=dt*body.rollRate
   body.turn+=dt*torque/hull.inertia
   body.yaw+=dt*body.turn
   body.x+=dt*body.vx

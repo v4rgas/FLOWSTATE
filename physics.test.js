@@ -16,7 +16,7 @@ function play(input,{seconds=3,each=()=>{}}={}){
   const river={flow:riverFlow,erosion:false}
   sim.update(0,river)
   let game
-  game=createGame({scene:new Scene(),camera,sim},{controls:()=>input(game)})
+  game=createGame({scene:new Scene(),camera,sim},{controls:()=>input(game,sim)})
   game.fitChase()
   game.start()
   const catches=new Set()
@@ -54,7 +54,7 @@ const boulder=rocks.find(r=>r.z>0&&r.z<150&&r.y+r.ry>level(r.z)+.3&&
 
 test('a flat blade pushes only when it moves face-on',()=>{
   const thrust=(vx,vz)=>{
-    const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0}
+    const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0,roll:0,rollRate:0,lean:0}
     stepHull(body,.01,uniform(0,0),{...dry,vx,vz,wet:1})
     return body.vz
   }
@@ -63,7 +63,7 @@ test('a flat blade pushes only when it moves face-on',()=>{
 })
 test('the blade force stays under the paddler\'s strength',()=>{
   const thrust=vz=>{
-    const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0}
+    const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0,roll:0,rollRate:0,lean:0}
     stepHull(body,.01,uniform(0,0),{...dry,vz,wet:1})
     return body.vz
   }
@@ -80,7 +80,7 @@ function rudderOn(body,side,angle){
 }
 test('a held stern rudder turns a moving hull toward its side and damps yaw',()=>{
   const glide=(side,turn,angle=.5,steps=120)=>{
-    const body={x:0,z:0,vx:0,vz:3,yaw:0,turn}
+    const body={x:0,z:0,vx:0,vz:3,yaw:0,turn,roll:0,rollRate:0,lean:0}
     for(let i=0;i<steps;i++)stepHull(body,1/120,uniform(0,0),side?rudderOn(body,side,angle):dry)
     return body
   }
@@ -97,7 +97,7 @@ test('an eddy line turns a hull that crosses it',()=>{
   const spin=bow=>{
     const water=uniform(0,2.5)
     water.flow[0].vz=bow
-    const body={x:0,z:0,vx:0,vz:2.5,yaw:Math.PI/2,turn:0}
+    const body={x:0,z:0,vx:0,vz:2.5,yaw:Math.PI/2,turn:0,roll:0,rollRate:0,lean:0}
     for(let i=0;i<60;i++)stepHull(body,1/120,water,dry)
     return body.turn
   }
@@ -107,7 +107,7 @@ test('an eddy line turns a hull that crosses it',()=>{
 })
 test('a hull driven into a boulder stops at its face',()=>{
   const reach=Math.max(boulder.rx,boulder.rz)
-  const body={x:boulder.x,z:boulder.z-reach-3,vx:0,vz:4,yaw:0,turn:0}
+  const body={x:boulder.x,z:boulder.z-reach-3,vx:0,vz:4,yaw:0,turn:0,roll:0,rollRate:0,lean:0}
   let deepest=0
   for(let i=0;i<240;i++){
     stepHull(body,1/120,uniform(0,0),dry)
@@ -122,7 +122,7 @@ test('a hull driven into a boulder stops at its face',()=>{
   assert.ok(body.vz<.5)
 })
 test('the current pins a broadside hull against a boulder',()=>{
-  const body={x:boulder.x+.3,z:boulder.z-Math.max(boulder.rx,boulder.rz)-.5,vx:0,vz:0,yaw:Math.PI/2,turn:0}
+  const body={x:boulder.x+.3,z:boulder.z-Math.max(boulder.rx,boulder.rz)-.5,vx:0,vz:0,yaw:Math.PI/2,turn:0,roll:0,rollRate:0,lean:0}
   let z
   for(let i=0;i<120*6;i++){
     stepHull(body,1/120,uniform(0,2.5),dry)
@@ -172,11 +172,60 @@ test('both blades enter the water and the chase camera follows the hull',()=>{
   assert.ok(camera.position.distanceTo(position)<7)
 })
 
+// A hull at rest on `body` fields, upright.
+const hull=body=>({x:0,z:0,vx:0,vz:0,yaw:0,turn:0,roll:0,rollRate:0,lean:0,...body})
+test('edging turns a gliding hull toward its lowered side',()=>{
+  const glide=lean=>{
+    const body=hull({vz:3,lean})
+    for(let i=0;i<240;i++)stepHull(body,1/120,uniform(0,0),dry)
+    return body.yaw
+  }
+  // Leaning right lowers the starboard chine and turns to starboard.
+  assert.ok(glide(1)<-.2)
+  assert.ok(glide(-1)>.2)
+  assert.equal(glide(0),0)
+})
+test('full lean on flat water never capsizes the hull',()=>{
+  let worst=0
+  for(const lean of [1,-1]){
+    const body=hull({lean})
+    for(let i=0;i<1200;i++){
+      // Hold the lean, then throw it from side to side.
+      if(i>600&&i%60===0)body.lean=-body.lean
+      stepHull(body,1/120,uniform(0,0),dry)
+      worst=Math.max(worst,Math.abs(body.roll))
+    }
+  }
+  assert.ok(worst>.25&&worst<.6)
+})
+// Drop a hull at rest broadside into a current of `speed` m/s flowing
+// to +z, so its port side faces upstream. A lean of 1 lowers the
+// downstream chine. Returns the lowest roll, rad: negative is port down.
+function eddyLine(speed,lean,brace){
+  const body=hull({yaw:Math.PI/2,lean,roll:.37*lean})
+  let low=0
+  for(let i=0;i<240;i++){
+    // A flat blade at 0.95 m out on the port side.
+    const blade=brace?{...dry,x:body.x+.95*Math.cos(body.yaw),z:body.z-.95*Math.sin(body.yaw),ny:1,nz:0,wet:1}:dry
+    stepHull(body,1/120,uniform(0,speed),blade)
+    low=Math.min(low,body.roll)
+  }
+  return low
+}
+test('crossing an eddy line flat rolls the hull upstream and a downstream lean keeps it upright',()=>{
+  assert.ok(eddyLine(2.5,0)<-.2)
+  assert.ok(eddyLine(2.5,1)>-.05)
+})
+test('a brace on the low side saves a hull caught on its upstream chine',()=>{
+  // Past 1.25 rad the paddler swims.
+  assert.ok(eddyLine(3.5,-1)<-1.25)
+  assert.ok(eddyLine(3.5,-1,true)>-1)
+})
 test('a bow buried in a wave crest slows the hull',()=>{
   const coast=plow=>{
     const water=uniform(0,0)
     water.plow=plow
-    const body={x:0,z:0,vx:0,vz:3,yaw:0,turn:0}
+    const body={x:0,z:0,vx:0,vz:3,yaw:0,turn:0,roll:0,rollRate:0,lean:0}
     for(let i=0;i<60;i++)stepHull(body,1/120,water,dry)
     return body.vz
   }
@@ -187,7 +236,7 @@ test('a hull run onto a shallow bar grinds to a stop and slides back to deep wat
   // The bed carries most of the weight and drops toward -x.
   const water=uniform(0,0)
   for(const bed of water.bed)Object.assign(bed,{load:.8,bx:-.15,bz:0})
-  const body={x:0,z:0,vx:0,vz:2,yaw:0,turn:0}
+  const body={x:0,z:0,vx:0,vz:2,yaw:0,turn:0,roll:0,rollRate:0,lean:0}
   for(let i=0;i<120;i++)stepHull(body,1/120,water,dry)
   assert.ok(Math.abs(body.vz)<.3)
   assert.ok(body.vx<-.1)
@@ -195,7 +244,7 @@ test('a hull run onto a shallow bar grinds to a stop and slides back to deep wat
 test('only a hard head-on hit jolts the hull enough to throw the paddler',()=>{
   const reach=Math.max(boulder.rx,boulder.rz)
   const jolt=(speed,yaw)=>{
-    const body={x:boulder.x,z:boulder.z-reach-1.6,vx:speed*Math.sin(yaw),vz:speed*Math.cos(yaw),yaw,turn:0}
+    const body={x:boulder.x,z:boulder.z-reach-1.6,vx:speed*Math.sin(yaw),vz:speed*Math.cos(yaw),yaw,turn:0,roll:0,rollRate:0,lean:0}
     const contact=contactState()
     for(let i=0;i<240;i++){
       body.x+=body.vx/120;body.z+=body.vz/120
@@ -214,7 +263,7 @@ test('paddling flat out without steering ends in a swim',()=>{
   let at=null
   const {game}=play(ram,{seconds:35,each(game,t){if(game.ejected&&at===null)at=t}})
   assert.ok(at!==null)
-  assert.equal(game.result?.outcome,'swim')
+  assert.ok(['swim','capsize'].includes(game.result?.outcome))
   const {splash}=game
   assert.ok(splash&&splash.strength>1&&splash.time>0)
 })
@@ -275,15 +324,20 @@ function plan(){
 }
 test('a pilot who paddles a planned line reaches the lake in under 40 s',()=>{
   const line=plan()
-  let arrived=Infinity,outcome,last=0
-  // Aim a little ahead on the line. A forward stroke on the far side
-  // corrects a small error, a back stroke on the near side a large one.
-  play(game=>{
+  let arrived=Infinity,outcome,last=0,from
+  // Aim a little ahead on the line. A sweep on the far side corrects a
+  // small error, a reverse sweep on the near side a large one. Edge away
+  // from any sideways slip through the water so the chine never catches.
+  play((game,sim)=>{
     const {x,z}=game.boat.position,yaw=game.boat.rotation.y
     const turn=(yaw-last)*60;last=yaw
     const ahead=Math.max(3,.6*Math.abs(game.speed))
     const err=Math.atan2(Math.sin(Math.atan2(line(z+ahead)-x,ahead)-yaw),Math.cos(Math.atan2(line(z+ahead)-x,ahead)-yaw))-.35*turn
-    return controls(err>.6?{...back,...left}:err<-.6?{...back,...right}:err>.15?right:err<-.15?left:cruise)
+    const flow=sim.sample(x,z,{},true),{x:px,z:pz}=from??{x:x-flow.vx/60,z:z-flow.vz/60}
+    from={x,z}
+    const slip=((x-px)*60-flow.vx)*Math.cos(yaw)-((z-pz)*60-flow.vz)*Math.sin(yaw)
+    const keys=err>.6?{...back,...left}:err<-.6?{...back,...right}:err>.15?right:err<-.15?left:cruise
+    return controls({...keys,lean:clamp(slip/.4,-1,1)})
   },{seconds:40,each(game,t){
     if(game.result){arrived=t;outcome=game.result.outcome;return false}
   }})

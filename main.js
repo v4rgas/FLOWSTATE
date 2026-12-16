@@ -62,7 +62,7 @@ async function start(){
     const {result,clock}=game
     const text=!result?time(clock):result.outcome==='lake'?
       `Lago en ${time(result.time)}. R para bajar de nuevo.`:
-      'Te caíste. R para reintentar.'
+      result.outcome==='capsize'?'Volcaste. R para reintentar.':'Te caíste. R para reintentar.'
     if(status.textContent!==text)status.textContent=text
   }
   let last=performance.now()

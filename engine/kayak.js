@@ -11,6 +11,8 @@ const origin=-6, lakeStart=166;
 // glancing rubs, broadside pins and nudges; a head-on strike at about
 // 3 m/s relative to the rock (with the 15% rebound) does not hold.
 export const ejectJolt=3.5;
+// Past this roll, rad, the paddler cannot right the hull and swims.
+const capsize=1.25;
 // The paddler leaves the cockpit with the hull's speed before the hit,
 // pushing up with the legs (m/s) and pitching forward (rad/s).
 const legPush=2.4, tumble=6;
@@ -112,7 +114,8 @@ export function createGame(ctx,input) {
   }
   const damp=T.MathUtils.damp;
   // The hull's planar state. Heave, pitch and roll follow the waves below.
-  const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0};
+  // Roll is positive with the port side up and lean is the hip input.
+  const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0,roll:0,rollRate:0,lean:0};
   // The current under each strip and the surface gradient the hull last rode.
   const water=waterState();
   // The blade face as last animated, with its velocity over the frame.
@@ -125,9 +128,9 @@ export function createGame(ctx,input) {
   // rider's seat point and its velocity, m and m/s.
   const swim={x:0,y:0,z:0,vx:0,vy:0,vz:0,afloat:false,since:0};
   const lateral=new T.Vector3(),pose=new T.Quaternion(),flowAt={};
-  // Run time, the outcome {outcome:'lake'|'swim',time} once decided, and
+  // Run time, the outcome {outcome:'lake'|'swim'|'capsize',time} once decided, and
   // the last water entry of the swimmer.
-  let clock,result,splash,ejected;
+  let clock,result,splash,ejected,capsized;
   let speed,impact;
   // The blade target in the heading frame, read by paddler.animate: x to
   // port, z forward, y above the water, m, and the unit face normal. Mode
@@ -138,7 +141,7 @@ export function createGame(ctx,input) {
   let heave,heading,camHeight,bank;
   // Bring the buoyancy springs in a little less than their low-frequency lag
   // ahead. Frequencies are in rad/s, decay rates in 1/s.
-  const ride={lead:.13,heave:hullMotion(11.7,8.35),pitch:hullMotion(10.6,7.6),roll:hullMotion(10.25,7.3)};
+  const ride={lead:.13,heave:hullMotion(11.7,8.35),pitch:hullMotion(10.6,7.6)};
   let releaseAge;
   let azimuth, elevation, viewAzimuth, viewElevation, radius, hold, zoomFactor;
   // The chase camera's smoothed view of the hull's velocity over ground.
@@ -186,6 +189,7 @@ export function createGame(ctx,input) {
       yaw:Math.atan((center(origin+3)-center(origin-3))/6)});
     water.gx=water.gz=0;
     impact=0;
+    Object.assign(body,{roll:0,rollRate:0,lean:0});capsized=false;
     Object.assign(plan,{side:-1,x:-rest.x,y:rest.y,z:rest.z,nx:0,ny:0,nz:1});
     mode='rest';next=null;last=1;
     heave=bank=azimuth=elevation=viewAzimuth=viewElevation=hold=0;
@@ -215,25 +219,29 @@ export function createGame(ctx,input) {
     const steps=Math.ceil(dt*120);
     const vx=body.vx,vz=body.vz;
     contact.impact=contact.jolt=0;
+    // The empty hull drifts upright in the physics; only its picture rolls.
+    if(ejected)body.roll=body.rollRate=body.lean=0;
     for(let i=0;i<steps;i++){
       stepHull(body,dt/steps,water,stroke);
       collide(body,stage,contact);
     }
     impact=contact.impact;
-    if(!ejected&&contact.jolt>ejectJolt)eject(vx,vz);
+    if(!ejected&&contact.jolt>ejectJolt)eject(vx,vz,legPush);
+    if(!ejected&&Math.abs(body.roll)>capsize){capsized=true;eject(vx,vz,0);}
     boat.rotation.y=body.yaw;
     speed=body.vx*Math.sin(body.yaw)+body.vz*Math.cos(body.yaw);
   }
 
   // The paddler keeps the hull's velocity from before the hit and leaves
-  // the cockpit with a push of the legs, tumbling forward.
-  function eject(vx,vz){
+  // the cockpit with a push of the legs, tumbling forward. Out of a
+  // capsize he falls out without the push.
+  function eject(vx,vz,push){
     ejected=true;api.finished=true;
     stroke.wet=kayak.blade.wet=0;
     group.attach(rider);
     lateral.set(Math.cos(body.yaw),0,-Math.sin(body.yaw));
     Object.assign(swim,{x:rider.position.x,y:rider.position.y,z:rider.position.z,
-      vx,vy:legPush,vz,afloat:false,since:0});
+      vx,vy:push,vz,afloat:false,since:0});
   }
   // Ballistic flight, then a swimmer in a buoyancy aid: chest at the
   // surface, on his back with the feet downstream, carried by the current.
@@ -261,7 +269,7 @@ export function createGame(ctx,input) {
       rider.quaternion.slerp(pose,1-Math.exp(-2*dt));
     }
     rider.position.set(swim.x,swim.y,swim.z);
-    if(!result&&swim.since>watchSwim)result={outcome:'swim',time:clock};
+    if(!result&&swim.since>watchSwim)result={outcome:capsized?'capsize':'swim',time:clock};
   }
 
   // Move the blade toward a target at up to `swing`, over the water while
@@ -307,6 +315,8 @@ export function createGame(ctx,input) {
   // the blade at once.
   function steer(dt){
     const c=input.controls();
+    // The hips take about a quarter second to edge the hull fully.
+    body.lean+=clamp(c.lean-body.lean,-dt/.25,dt/.25);
     const {left,right}=c.stroke,turn=left!==right?(left?1:-1):0;
     const alternate=-(mode==='drive'||mode==='approach'?plan.side:last);
     const want=c.back?{kind:turn?'reverse':'back',side:turn||alternate}:
@@ -444,8 +454,6 @@ export function createGame(ctx,input) {
     // bow, keel and stern samples from their shared reference surface.
     const lift=mean-stage(pz)+.39*clamp(high-mean-.011,0,.156);
     heave=ride.heave(heave,lift,dt);
-    const waveRoll=.61*Math.atan(across);
-    const roll=clamp(waveRoll-.14*clamp(turn,-1,1),-.23,.23);
     // The bow buries where the crest stands above its waterline, which
     // sits 1.6 cm above the hull origin. ½ρC_d·B with B ≈ 0.45 m of bow
     // beam and C_d ≈ 1 gives 225 N/(m/s)² per metre buried.
@@ -453,7 +461,7 @@ export function createGame(ctx,input) {
     water.plow=225*clamp(bow-bowLine,0,.25);
     boat.rotation.x=ride.pitch(boat.rotation.x,pitch,dt);
     // An empty hull with its spray deck torn off rolls over.
-    boat.rotation.z=ejected?damp(boat.rotation.z,Math.PI,1.6,dt):ride.roll(boat.rotation.z,roll,dt);
+    boat.rotation.z=ejected?damp(boat.rotation.z,Math.PI*(Math.sign(boat.rotation.z)||1),1.6,dt):body.roll;
     boat.position.set(x,datum+heave-.016,z);
     if(ejected)swimmer(dt);
     else{
