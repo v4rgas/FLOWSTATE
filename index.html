@@ -1,22 +1,44 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src 'self'; worker-src 'self'; img-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FLOWSTATE</title>
 <meta name="description" content="An endless whitewater kayak descent with simulated water. Every run is a new river.">
+<link rel="preload" as="image" href="./earth-preview.webp" fetchpriority="high">
 <link rel="icon" href="./kayak.svg">
 <link rel="stylesheet" href="./loading.css">
 <style>body{margin:0;background:#10232c;color:white;font:16px system-ui}canvas{display:block;width:100vw;height:100dvh;touch-action:none}output{white-space:pre-wrap;position:fixed;bottom:10%;width:100%;text-align:center;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #000c;pointer-events:none}
 @font-face{font-family:Shoulders;src:url(./BigShoulders.ttf);font-weight:100 900}
 body{overflow:hidden;touch-action:none;user-select:none}
 #intro,body:after{position:fixed;inset:0;pointer-events:none}
-#intro{text-align:center;padding-top:14dvh;background:linear-gradient(#04121e80,transparent 65%);transition:opacity .38s;color:white}
+#intro{text-align:center;padding-top:14dvh;transition:opacity .38s;color:white}
 h1{font:900 min(18vw,24dvh)/1 Shoulders,sans-serif;letter-spacing:-.035em;margin:0;transform:skew(-8deg);text-shadow:0 3px 24px #001a2544}
-.keyboard{display:flex;justify-content:center;gap:2.4em;font-size:clamp(11px,1.8vmin,20px);margin-top:1.5em}
-.keys{display:grid;grid-template-columns:repeat(3,2em);gap:.28em}
-kbd{background:#1021278f;border:1.5px solid;border-bottom-width:3px;border-radius:.32em;line-height:1.85;font-family:system-ui;font-weight:650}
-kbd:first-child{grid-column:2}
-kbd:nth-child(2){grid-column:1}
+#intro{background:linear-gradient(#04121e80,transparent 45%,#03111933 62%,#031119cf)}
+.keyboard{position:absolute;inset:0;display:flex;justify-content:space-between;align-items:center;padding:21dvh max(5vw,calc(50vw - 25em)) 0;font-size:clamp(14px,min(2.1vw,2.65dvh),26px);text-shadow:0 2px 8px #001218}
+.cluster{width:12em}
+.cluster h2{font:750 1.14em Shoulders,sans-serif;text-transform:uppercase;letter-spacing:.09em;margin:0 0 .6em}
+.keys{display:grid;grid-template-columns:repeat(3,2.1em);gap:.24em;justify-content:center}
+kbd{display:inline-grid;place-items:center;box-sizing:border-box;font:700 1em/1 system-ui;text-shadow:none;border:1px solid #ffffffb3;border-radius:.28em;background:#081419ad;color:white}
+.keys kbd{height:2.1em}
+.keys kbd:first-child{grid-column:2}
+.keys kbd:nth-child(2){grid-column:1}
+kbd.primary{background:#f5f8f7;color:#0a212a;border-color:white;box-shadow:0 2px #a1adae}
+.cluster p{margin:.9em 0 0;font-size:max(13px,.71em);line-height:1.55;font-weight:550;text-shadow:0 1px 4px black,0 1px 9px black}
+.shortcuts{position:absolute;bottom:14%;left:0;right:0;display:flex;justify-content:center;gap:2em;font-size:max(13px,.72em);font-weight:550}
+.shortcuts div{display:flex;gap:.28em;align-items:center}
+.shortcuts kbd{min-width:1.85em;height:1.85em;padding:0 .42em;font-size:.92em}
+.shortcuts kbd:last-of-type{margin-right:.35em}
+body:not(.started) output{bottom:6%}
+@media(max-width:680px){
+ .keyboard{padding:13dvh 1vw 0}
+ .cluster{width:10em}
+ .shortcuts{gap:1em}
+}
+@media(max-height:540px){.keyboard{padding-top:8dvh}.shortcuts{bottom:11%}body:not(.started) output{bottom:3%}}
+.stick span{font-weight:600;font-size:.9em}
+.stick span{position:absolute;bottom:110%;width:100%;text-align:center;text-shadow:0 1px 4px #00131c}
+.started .stick span{display:none}
 .started #intro{opacity:0}
 body:after{content:"";background:radial-gradient(ellipse,#00232e22 12%,#00111bed 85%);opacity:0;transition:opacity .2s}
 .spill:after{opacity:1;transition:opacity 1.6s .55s}
@@ -35,14 +57,32 @@ body:not(.started) output{font:600 12px system-ui;letter-spacing:.13em;text-tran
 @media(prefers-reduced-motion:reduce){#intro{transition:none}}
 </style>
 <canvas></canvas>
-<div id="earth" aria-hidden="true"></div>
+<div id="earth" aria-hidden="true">
+<img src="./earth-preview.webp" alt="" fetchpriority="high">
+<img src="./earth.webp" alt="" decoding="async" fetchpriority="low">
+</div>
 <div id="intro">
 <h1>FLOWSTATE</h1>
 <div class="keyboard">
-<div class="keys" aria-label="Remar"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div>
-<div class="keys" aria-label="Inclinar y ajustar el timón"><kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd></div>
+  <section class="cluster">
+    <h2>Paddle</h2>
+    <div class="keys"><kbd class="primary">W</kbd><kbd class="primary">A</kbd><kbd class="primary">S</kbd><kbd class="primary">D</kbd></div>
+    <p>W / S &nbsp; Forward / back<br>A / D &nbsp; Left / right stroke</p>
+  </section>
+  <section class="cluster">
+    <h2>Balance</h2>
+    <div class="keys"><kbd>↑</kbd><kbd class="primary">←</kbd><kbd>↓</kbd><kbd class="primary">→</kbd></div>
+    <p>← / → &nbsp; Shift weight<br>↑ / ↓ &nbsp; Rudder angle</p>
+  </section>
+  <div class="shortcuts">
+    <div><kbd>Q</kbd><kbd>E</kbd>Rudder</div>
+    <div><kbd>Space</kbd>Brace</div>
+    <div><kbd>R</kbd>Restart</div>
+  </div>
 </div>
 </div>
-<div class="stick" id="paddle"><i></i></div><div class="stick" id="edge"><i></i></div>
-<output>Cargando el río…</output>
+<div class="stick" id="paddle"><i></i><span>Paddle</span></div>
+<div class="stick" id="edge"><i></i><span>Shift weight</span></div>
+<output>Loading the river…</output>
+<script type="module" src="./engine/globe.js"></script>
 <script type="module" src="./main.js"></script>

@@ -78,7 +78,7 @@ async function start(){
   document.body.classList.add('ready')
   restart=stage.restart
   canvas.addEventListener('pointerdown',()=>{if(game.result)restart()})
-  status.textContent=mobile.matches?'Toca para empezar':'Pulsa cualquier tecla'
+  status.textContent=mobile.matches?'Tap to start':'Press any key'
   // Debug only: ?debug exposes the game for scripted checks.
   if(new URLSearchParams(location.search).has('debug'))globalThis.debugGame=game
   addEventListener('resize',stage.resize)
@@ -94,7 +94,7 @@ async function start(){
   function report(){
     const {result,clock}=game
     document.body.classList.toggle('spill',game.ejected)
-    const text=result?(mobile.matches?'Toca para reintentar':'R para reintentar'):game.ejected?'':`${time(clock)}   ${Math.max(0,Math.floor(game.boat.position.z))} m`
+    const text=result?(mobile.matches?'Tap to retry':'Press R to retry'):game.ejected?'':`${time(clock)}   ${Math.max(0,Math.floor(game.boat.position.z))} m`
     if(status.textContent!==text)status.textContent=text
   }
   let last=performance.now()
