@@ -3,7 +3,7 @@
 // rotation.y: forward is (sin yaw, cos yaw) and port is (cos yaw, -sin yaw).
 // A point at offset (rx,rz) from the cockpit moves at turn*(rz,-rx), and a
 // force (fx,fz) there gives the torque rz*fx-rx*fz.
-import {center,width,level,depth,clamp,noise,rocks,ZMIN} from './world.js'
+import {center,width,level,depth,clamp,noise,collisionRows,rockRow,ZMIN} from './world.js'
 
 const hull={
   weight:100*9.81, // boat and paddler, N. Gravity acts on the dry mass
@@ -192,17 +192,7 @@ export function sampleFlow(body,sim,t,water){
   return water
 }
 
-// Boulders that can reach a hull's waterline, in 2 m rows along the
-// valley. A flood rise of half a metre still finds them.
-const row=2,rows=new Map()
-for(const r of rocks){
-  if(r.y+r.ry<level(r.z)+hull.ride-.5)continue
-  const reach=Math.max(r.rx,r.rz)+1.5
-  for(let j=Math.floor((r.z-reach)/row);j<=Math.floor((r.z+reach)/row);j++){
-    if(!rows.has(j))rows.set(j,[])
-    rows.get(j).push(r)
-  }
-}
+const row=rockRow,rows=collisionRows()
 // Signed distance past the waterline, negative in open water. The
 // shallows inside it ground the hull through the bed load above.
 function shore(x,z){

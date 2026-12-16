@@ -382,3 +382,30 @@ export const river = course(Number(query.get('seed')??1)|0);
 export const {center,width,level,rapids,ground,depth,curvature} = river;
 export const ZMIN=-64, ZMAX=320;
 export const rocks = river.rocksNear(ZMIN,ZMAX);
+
+// Collision rows follow the hull independently of the render loop, so
+// headless paddlers and a restart see the same rocks. Include the whole
+// hull on both sides of each obstacle for the substep contact queries.
+export const rockRow=2;
+export function collisionRows(){
+  const rows=new Map();
+  let base;
+  const length=24;
+  function get(j){
+    const next=base===undefined||j<base||j>=base+length?j-length/2:base;
+    if(next!==base){
+      rows.clear();
+      base=next;
+      for(const r of river.rocksNear(base*rockRow-6,(base+length)*rockRow+6)){
+        const reach=Math.max(r.rx,r.rz)+1.5;
+        const lo=Math.floor((r.z-reach)/rockRow),hi=Math.floor((r.z+reach)/rockRow);
+        for(let i=lo;i<=hi;i++){
+          if(!rows.has(i))rows.set(i,[]);
+          rows.get(i).push(r);
+        }
+      }
+    }
+    return rows.get(j);
+  }
+  return {get};
+}
