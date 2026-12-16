@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {Scene,PerspectiveCamera} from 'three'
 import {createGame,ejectJolt} from './engine/kayak.js'
 import {createHydro,riverFlow} from './engine/hydro.js'
-import {stepHull,collide,waterState,contactState} from './engine/paddling.js'
+import {stepHull,collide,waterState,contactState,strength} from './engine/paddling.js'
 import {rocks,level,center,width,clamp} from './engine/world.js'
 
 // The paddler's input with nothing pressed, overridden by `keys`.
@@ -60,6 +60,35 @@ test('a flat blade pushes only when it moves face-on',()=>{
   }
   assert.ok(thrust(0,-1)>0)
   assert.equal(thrust(1,0),0)
+})
+test('the blade force stays under the paddler\'s strength',()=>{
+  const thrust=vz=>{
+    const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0}
+    stepHull(body,.01,uniform(0,0),{...dry,vz,wet:1})
+    return body.vz
+  }
+  // Hull and paddler weigh 100 kg before any added mass.
+  assert.ok(thrust(-20)<=strength*.01/100)
+  assert.equal(thrust(-20),thrust(-10))
+})
+// Hold the blade still beside the stern on `side` (1 port, -1 starboard),
+// upright, its face across the hull turned toward the bow by `angle`.
+function rudderOn(body,side,angle){
+  const s=Math.sin(body.yaw),c=Math.cos(body.yaw),x=side*.62,z=-1
+  const nx=side*Math.cos(angle),nz=Math.sin(angle)
+  return {...dry,x:body.x+x*c+z*s,z:body.z-x*s+z*c,nx:nx*c+nz*s,nz:nz*c-nx*s,wet:1}
+}
+test('a held stern rudder turns a moving hull toward its side and damps yaw',()=>{
+  const glide=(side,turn,angle=.5,steps=120)=>{
+    const body={x:0,z:0,vx:0,vz:3,yaw:0,turn}
+    for(let i=0;i<steps;i++)stepHull(body,1/120,uniform(0,0),side?rudderOn(body,side,angle):dry)
+    return body
+  }
+  // Port is positive yaw.
+  assert.ok(glide(1,0).yaw>.25)
+  assert.ok(glide(-1,0).yaw<-.25)
+  // Square across the hull, it stops a spin sooner than the hull alone.
+  assert.ok(Math.abs(glide(1,-.8,0,60).turn)<.5*Math.abs(glide(0,-.8,0,60).turn))
 })
 test('an eddy line turns a hull that crosses it',()=>{
   // The boat points across the river and drifts with the current. When the

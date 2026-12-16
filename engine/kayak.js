@@ -39,7 +39,7 @@ const swing=8,twist=14;
 // A stern rudder holds the blade upright near the stern, its face across
 // the hull and turned toward the bow by `angle`, rad, plus `range` per unit
 // of Up or Down. Turned forward it pries the stern away from the blade.
-const rudder={x:.62,y:-.22,z:-1,angle:.35,range:.45};
+const rudder={x:.62,y:-.22,z:-1,angle:.5,range:.6};
 // Rest across the deck, with the shaft centred on the pivot.
 const rest={x:.92,y:.3,z:.15};
 // The camera keeps clear of every boulder that stands above the water.
