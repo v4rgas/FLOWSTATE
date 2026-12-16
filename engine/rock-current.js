@@ -2,7 +2,7 @@
 // zero velocity, yet bilinear interpolation of its wet neighbours can
 // point straight through the rock. Project near the waterline before
 // interpolating so CPU contacts and the GPU film see the same bend.
-import {ZMIN,ZMAX,LIP,TOE,width,center,level,smooth,clamp} from './world.js';
+import {width,center,level,smooth,clamp} from './world.js';
 
 function contact(range,radius,dip,height,span) {
   if(dip>=height)return 0;
@@ -14,19 +14,18 @@ function contact(range,radius,dip,height,span) {
 }
 
 export function createRockCurrent(rocks,grid) {
-  const {nx,nz,vx,vz,depth}=grid,dz=(ZMAX-ZMIN)/nz,entries=[];
+  const {nx,nz,dz,vx,vz,depth,row:rowOf,station}=grid,entries=[];
   for(const {x,y,z,rx,ry,rz,rot} of rocks){
-    // Keep the plunging sheet and the lake outside this river model.
-    if(z>149||z<ZMIN+5||(z>LIP-6&&z<TOE+6)||y+ry<level(z)+.1)continue;
+    if(y+ry<level(z)+.1)continue;
     const c=Math.cos(rot),s=Math.sin(rot),cross=Math.hypot(rx*c,rz*s);
     if(cross<.45||Math.abs(x-center(z))>width(z)+cross)continue;
     const size=smooth(.18,.53,cross);
     const span=1.5*Math.max(rx,rz)+2*dz;
-    const lo=Math.max(0,Math.floor((z-span-ZMIN)/dz));
-    const hi=Math.min(nz,Math.ceil((z+span-ZMIN)/dz));
+    const lo=Math.max(0,Math.floor(rowOf(z-span)+.5));
+    const hi=Math.min(nz,Math.ceil(rowOf(z+span)+.5));
     for(let j=lo;j<hi;j++){
-      const row=ZMIN+(j+.5)*dz,along=row-z,dip=level(row)-y;
-      if(row>=152||dip>=ry||row>LIP-3&&row<TOE+3)continue;
+      const row=station(j),along=row-z,dip=level(row)-y;
+      if(dip>=ry)continue;
       const half=width(row),mid=center(row),step=2*half/nx;
       const da=.5*(center(row+dz)-center(row-dz));
       const db=.5*(width(row+dz)-width(row-dz));
@@ -55,54 +54,46 @@ export function createRockCurrent(rocks,grid) {
         const radius=range/Math.hypot(localX,localZ);
         const wet=size*contact(range,radius,dip,ry,cell);
         if(wet<=0)continue;
-        entries.push({k:j*nx+i,wet,range,radius,dip,ry,cell,size,
+        entries.push({k:j*nx+i,wet,bank:0,
           xx:1.08*a*a-.08,xz:1.08*a*b,zz:1.08*b*b-.08});
       }
     }
   }
-  // Both samplers clamp to the first cell centre at each bank.
-  // Use the same face normal as the floodplain solver. Height 0
-  // marks a bank record with slope m and normalizer 1/(1+m²).
+  // Both samplers clamp to the first cell centre at each bank. A bank
+  // record has slope m and normalizer 1/(1+m²).
   for(let j=0;j<nz;j++){
-    const lo=ZMIN+j*dz,hi=lo+dz,z=.5*(lo+hi);
-    if(z>149||z<ZMIN+5||z>LIP-6&&z<TOE+6)continue;
+    const z=station(j),lo=z-.5*dz,hi=z+.5*dz;
     const da=(center(hi)-center(lo))/dz,db=(width(hi)-width(lo))/dz;
     for(const side of [-1,1]){
       const k=j*nx+(side<0?0:nx-1),m=da+side*db;
-      entries.push({k,xx:0,xz:m,zz:0,wet:1/(1+m*m),
-        range:0,radius:0,dip:0,ry:0,cell:0,size:0});
+      entries.push({k,xx:0,xz:m,zz:0,wet:1/(1+m*m),bank:1});
     }
   }
   entries.sort((a,b)=>a.k-b.k);
-  const index=Uint32Array.from(entries,e=>e.k),data=new Float32Array(10*index.length);
+  const index=Uint32Array.from(entries,e=>e.k),data=new Float32Array(5*index.length);
   for(let i=0;i<entries.length;i++){
-    const {xx,xz,zz,wet,range,radius,dip,ry,cell,size}=entries[i];
-    data.set([xx,xz,zz,wet,range,radius,dip,ry,cell,size],10*i);
+    const {xx,xz,zz,wet,bank}=entries[i];
+    data.set([xx,xz,zz,wet,bank],5*i);
   }
   // Compute the effect on the section current first. High and Economy
   // then add the same local pressure response as on the original grid.
   // Keep those bounded increments independent of the contact correction.
   const active=new Uint32Array(index.length),delta=new Float64Array(index.length*2);
   let count=0;
-  function project(rise){
+  function project(){
     count=0;
     for(let i=0;i<index.length;){
-      const k=index[i],stage=rise[(k/nx)|0];
+      const k=index[i];
       let xx=0,xz=0,zz=0,n=0,m=0,bank=0;
       do{
-        const p=10*i;
-        if(data[p+7]===0){
+        const p=5*i;
+        if(data[p+4]){
           m=data[p+1];
-          // Release the turn during the same first 11 cm as
-          // the overbank expansion in flood-front.js.
-          bank=data[p+3]*(stage>0?1-smooth(0,.11,stage):1);
+          bank=data[p+3];
           i++;
           continue;
         }
-        // Recede across the curved crown during a surge. The static
-        // tangent is a local approximation until the stone is covered.
-        const w=stage>0?data[p+9]*contact(data[p+4],data[p+5],data[p+6]+stage,
-          data[p+7],data[p+8]):data[p+3];
+        const w=data[p+3];
         // Blend overlapping crowns smoothly, favouring the closest.
         const q=w*w,r=q*q,t=r*w;
         n+=r;

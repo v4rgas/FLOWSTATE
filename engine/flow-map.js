@@ -128,7 +128,6 @@ export function flowMap(sim, renderer) {
       const {vx,vz,foam,depth,turbidity}=sim.grid;
       const {vx:px,vz:pz}=previous??sim.grid;
       for(let row=0,i=0,j=0;row<nz;row++){
-        const rise=sim.surging?sim.flood.rise[row]:0;
         for(const end=i+nx;i<end;i++,j+=4){
           velocity[j]=px[i];
           velocity[j+1]=pz[i];
@@ -137,7 +136,7 @@ export function flowMap(sim, renderer) {
           load[j]=foam[i];
           load[j+1]=depth[i];
           load[j+2]=turbidity[i];
-          load[j+3]=rise;
+          load[j+3]=0;
         }
       }
       toHalf?.(0,count);

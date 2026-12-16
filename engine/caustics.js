@@ -16,20 +16,7 @@ export const causticGLSL=/* glsl */`
     float areaXZ=px.x*pz.y-px.y*pz.x;
     float footprint=dx.x*dz.y-dx.y*dz.x;
     vec2 rise=px*hz-pz*hx;
-    #ifdef BED_PIXEL
-      // A folded eye ray can map neighbouring pixels onto almost the same
-      // part of the bed. An oriented area smaller than the depth sample
-      // cannot reliably tell which way that patch faces. Blend towards a
-      // level patch over one projected terrain sample. Retain the actual
-      // rise so a steep rock face can still turn away from the sun.
-      float pitch=bedPixel(h)*invPeriod;
-      float support=1.31*pitch*pitch;
-      float side=areaXZ*inversesqrt(max(1.e-21,areaXZ*areaXZ+support*support));
-      float width=abs(areaXZ)+support;
-      float cosine=(width+side*(footprint-areaXZ))*inversesqrt(max(1.e-21,width*width+dot(rise,rise)));
-    #else
-      float cosine=sign(areaXZ)*footprint*inversesqrt(max(1.e-21,areaXZ*areaXZ+dot(rise,rise)));
-    #endif
+    float cosine=sign(areaXZ)*footprint*inversesqrt(max(1.e-21,areaXZ*areaXZ+dot(rise,rise)));
     float pixel=max(dot(dx,dx),dot(dz,dz));
     float n=float(textureSize(swellMap,0).x);
     float lod=max(0.,.5*log2(max(.001,n*n*pixel)));
@@ -46,17 +33,7 @@ export const causticGLSL=/* glsl */`
     // the path. Transport the short band by the same drift as surfaceWind
     // and limit its fixed-point correction near folds to about 4 cm.
     vec2 band=invPeriod<.3?vec2(1./26.4,.16):vec2(1./7.2,.082);
-    #ifdef SOLAR_SHOAL
-      // Use the same refracted primary field and its slope transform as
-      // the visible lake. The transverse carrier stays in world space.
-      vec4 chart=solarShoal(still);
-      float lake=smoothstep(158.,172.,p.y)*(1.-step(.3,invPeriod));
-      float primary=max(1.055*lake,lod-1.98);
-      vec2 m=textureLod(swellMap,(still+chart.x*windBearing)*band.x,primary).rg-.5;
-      m=(m+dot(m,windBearing)*chart.yz)*chart.w;
-    #else
-      vec2 m=textureLod(swellMap,still*band.x,max(0.,lod-1.98)).rg-.5;
-    #endif
+    vec2 m=textureLod(swellMap,still*band.x,max(0.,lod-1.98)).rg-.5;
     vec2 slow=travel*focusProjection(m,r);
     vec2 q=still+slow+band.y*m;
     vec2 n0=textureLod(swellMap,q*invPeriod,lod).ba-.5;
@@ -69,11 +46,6 @@ export const causticGLSL=/* glsl */`
     // Centred differences about the source. Increase the illuminated
     // footprint with depth to damp flicker from unresolved short waves.
     float span=.058+.011*min(2.,h);
-    #ifdef SOLAR_SHOAL
-      // Scale the footprint by projected lateral travel. The same wind
-      // creates wider paths in a deeper column and at lower sun angles.
-      span=mix(span,.052+.126*travel,lake);
-    #endif
     vec2 e=vec2(span*invPeriod,0.);
     vec2 x=textureLod(swellMap,q+e,lod).ba-textureLod(swellMap,q-e,lod).ba;
     vec2 z=textureLod(swellMap,q+e.yx,lod).ba-textureLod(swellMap,q-e.yx,lod).ba;
@@ -89,18 +61,6 @@ export const causticGLSL=/* glsl */`
     float flux=1.+clamp(dot(N,L.xz)/max(.25,L.y),-.4,.47);
     float strain=dot(a,a)+dot(b,b);
     float stretch=2.-2.*trace+strain;
-    #ifdef SOLAR_SHOAL
-      // Spread the projected patch by the unresolved part of the normal
-      // field. For A = I - [a,b], det(A A^T + v I) measures its squared
-      // area. Retain extra width for strongly distorted, unresolved folds.
-      float opening=1.;
-      if(lake>0.){
-        float sigma=.377+.12*travel+.052*lod;
-        float v=sigma*sigma;
-        opening=(1.+v)*inversesqrt(J*J+v*(stretch+v+.35*strain));
-        if(lake>=1.)return mix(1.,flux*opening,visible);
-      }
-    #endif
     // For the projected patch A = I - [a,b], regularise the focal
     // area with det(A^T A + variance I). A stretched fold is dimmer
     // than a point focus. Subtract the flat response and bound the
@@ -112,9 +72,6 @@ export const causticGLSL=/* glsl */`
               -variance/(variance*(2.42+variance)+1.);
     float diffuse=trace*inversesqrt(1.+trace*trace);
     float local=1.+.515*diffuse+2.22*fold;
-    #ifdef SOLAR_SHOAL
-      local=mix(local,opening,lake);
-    #endif
     return mix(1.,flux*local,visible);
   }
   float bedFocus(sampler2D swellMap,vec2 p,float invPeriod,float h,

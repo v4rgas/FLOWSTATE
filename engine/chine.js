@@ -2,8 +2,7 @@
 // contact points in release order. A short centre strip represents the two
 // streams meeting in the depression behind the transom.
 import * as T from '../node_modules/three/build/three.module.js';
-import {clamp,smooth} from './world.js';
-import {surfaceLevel} from './river-level.js';
+import {clamp,smooth,level} from './world.js';
 
 // A drop travels relative to the wind measured when the sheet breaks.
 // Estimate the speed in the quadratic drag coefficient from the exact
@@ -282,7 +281,7 @@ export function createChine(ctx,group,density) {
     const x=now[0]+now[4]*along+now[5]*side*beam;
     const z=now[2]+now[5]*along-now[4]*side*beam;
     sim.sample(x,z,probe,true);
-    return surfaceLevel(sim,z)+(probe.wave??0)+(water?.surfaceAt?.(x,z,probe)??0)-now[1];
+    return level(z)+(probe.wave??0)+(water?.surfaceAt?.(x,z,probe)??0)-now[1];
   }
   function contactLine(side,k,fresh,dt){
     now[k]=surface(side,-1.2,.625);
@@ -306,7 +305,7 @@ export function createChine(ctx,group,density) {
     if(dt>1e-9||fresh){
       sim.sample(position.x,position.z,current,true);
       now[0]=position.x;now[2]=position.z;
-      now[1]=surfaceLevel(sim,position.z)+(current.wave??0)+(ctx.water?.surfaceAt?.(position.x,position.z,current)??0);
+      now[1]=level(position.z)+(current.wave??0)+(ctx.water?.surfaceAt?.(position.x,position.z,current)??0);
       now[3]=t;now[4]=s;now[5]=c;
       now[6]=Math.max(0,game.speed-s*current.vx-c*current.vz);
       const turn=fresh?0:(s*prior[5]-c*prior[4])/dt;

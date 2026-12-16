@@ -5,18 +5,11 @@ import {renderTarget} from './targets.js';
 // local current. No framebuffer readback is required during play.
 import * as T from '../node_modules/three/build/three.module.js';
 import {bedSize,makeWakeBed} from './wake-bed.js';
-import {wakeLead} from './wake-detail.js';
 
 export const wakeCoordGLSL=/* glsl */`
   uniform vec4 wakeRegion, wakeResidual, hullPose;
   uniform bool motor;
   float wakeGain(vec2 world) {
-    #ifdef SHOAL
-      if(motor){
-        vec2 d=world-hullPose.xy+${wakeLead}*hullPose.zw;
-        return 1.-.39*smoothstep(12.,36.,dot(d,d));
-      }
-    #endif
     return motor?.61:.41;
   }
   vec2 wakeCoord(vec2 world) {
@@ -397,7 +390,7 @@ export function makeWake(renderer, low, sim) {
     const count=Math.floor((balance+1e-10)/step);
     if(!count&&!approach){align(x,z,theta);Object.assign(prior,now);return;}
     balance=Math.max(0,balance-count*step);
-    bed??=makeWakeBed(sim);
+    bed??=makeWakeBed();
     bed.update(x,z);
     u.bathymetry.value=bed.texture;
     u.wideBed.value=motor?bed.wideBed():bed.texture;

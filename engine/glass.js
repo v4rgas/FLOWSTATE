@@ -195,7 +195,7 @@ export function createBeads(renderer,low,draw){
     if(!enabled)return;
     // Only a full immersion washes away the previous drops. A wave
     // rocking across the middle of the port must not keep reseeding it.
-    const height=p.y-level(p.z)-(ctx.sim.surging?ctx.sim.stage(p.z):0);
+    const height=p.y-level(p.z);
     // Measure withdrawal relative to the moving crest. Even a fixed
     // camera can emerge quickly when a roller passes the glass.
     const gap=plane?plane[1]:height;
@@ -208,12 +208,10 @@ export function createBeads(renderer,low,draw){
       if(ctx.waterline||vertical)shed(withdrawal/Math.max(.004,dt),before);
       immersed=false;
     }
-    const bank=1.-smooth(1.7,5.5,height);
-    const cascade=1.-smooth(4.,21.,Math.hypot(p.x+3.,p.z+32.));
-    const race=(game.active&&!game.lake)?rapids(game.boat.position.z):0;
+    const race=game.active?rapids(game.boat.position.z):0;
     const wash=(game.active&&game.launch)?smooth(4.,9.,game.speed):0;
     const burst=game.active?1.+.67*Math.sin(game.elapsed*3.68):1.;
-    const rate=9.4*params.storm+3.2*bank*cascade+burst*(3.01*race+1.58*wash);
+    const rate=9.4*params.storm+burst*(3.01*race+1.58*wash);
     if(!ctx.submerged)budget+=rate*dt;
     while(budget>.45){
       if(random()<.45)add(game.active);

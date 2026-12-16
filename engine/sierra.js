@@ -3,7 +3,6 @@ import {createStage} from './stage.js';
 import {createHydro,riverFlow} from './hydro.js';
 import {createLandscape} from './landscape.js';
 import {createForest} from './forest.js';
-import {createAquatic} from './aquatic.js';
 import {createWater} from './water.js';
 import {createGame} from './kayak.js';
 import {createEffects} from './effects.js';
@@ -31,14 +30,13 @@ async function finishWarmFrame(gl,signal){
     if(!lost&&!gl.isContextLost())gl.deleteSync(fence);
   }
 }
-export async function createSierra(canvas,input,{progress=()=>{},worker=true,canDraw=()=>true,signal}={}){
+export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>true,signal}={}){
   function check(){if(signal?.aborted)throw new DOMException('Stopped','AbortError')}
   const report=async (n,label)=>{check();progress(n,label);await nextTask();check()};
   await report(.05,'Setting up WebGL');
   const ctx=createStage(canvas);
   const {camera,renderer}=ctx;
   function dispose(){
-    ctx.sim?.background(null);
     ctx.detach();
 
     renderer.dispose();
@@ -48,11 +46,17 @@ export async function createSierra(canvas,input,{progress=()=>{},worker=true,can
   // WebGL shader failures otherwise surface as a blank scene. Let the
   // player keep the current scene in the lightweight renderer instead.
   let shaderFailure=false;
-  renderer.debug.onShaderError=()=>{shaderFailure=true};
+  // Keep the driver's info logs: the stage throws without them otherwise.
+  renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
+    shaderFailure=true;
+    const log=[gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment)].join("\n");
+    (globalThis.shaderLogs??=[]).push(log);
+    console.error(log);
+  };
   const motion=matchMedia('(prefers-reduced-motion: reduce)');
   ctx.reducedMotion=motion.matches;
-  const params=ctx.params={flow:riverFlow,speed:1,sediment:1,fromLake:true,wind:.5,weather:'evening',
-    view:'natural',erosion:true,paused:false,blur:motion.matches?0:.49,drops:!motion.matches,
+  const params=ctx.params={flow:riverFlow,fromLake:true,wind:.5,weather:'evening',
+    view:'natural',paused:false,blur:motion.matches?0:.49,drops:!motion.matches,
     warm:1,noon:0,storm:0,haze:1,clarity:1,polar:false};
   // warm: a low golden sun ahead of the paddler for the whole descent.
   // The chase camera looks down the river into it, so spray and wave
@@ -66,18 +70,12 @@ export async function createSierra(canvas,input,{progress=()=>{},worker=true,can
   assets.onError=path=>missing.push(path);
   assets.itemStart('scene');
   await report(.12,'Mapping the channel');
-  const sim=ctx.sim=createHydro({narrows:'table'});
-
-  if(worker && typeof Worker!=='undefined'){
-    sim.background(new Worker(new URL('./bed.worker.js',import.meta.url),{type:'module'}))
-  }
+  const sim=ctx.sim=createHydro();
   const nav=ctx.nav=input
   await report(.22,'Growing the valley');
   ctx.landscape=createLandscape(ctx);
   await report(.28,'Planting the pines');
   ctx.forest=createForest(ctx);
-  ctx.aquatic=createAquatic(ctx);
-  ctx.landscape.group.add(ctx.aquatic.group);
   await report(.36,'Preparing the water');
   ctx.water=createWater(ctx);
   const game=ctx.game=createGame(ctx,nav);
@@ -103,7 +101,6 @@ export async function createSierra(canvas,input,{progress=()=>{},worker=true,can
     ctx.landscape.update(dt,time)
     game.update(dt)
     ctx.forest.update(dt,time)
-    ctx.aquatic.update(dt,time)
     setMedium(ctx,dt)
     ctx.water.update(dt,time)
     ctx.effects.update(dt,time)
@@ -140,7 +137,7 @@ export async function createSierra(canvas,input,{progress=()=>{},worker=true,can
   }
   // One visible frame. Drawing the whole valley for four viewpoints
   // before accepting any input used to rebuild the targets repeatedly.
-  await report(.81,'Lighting the lake');
+  await report(.81,'Lighting the river');
   for(;;){
     await waitForGraphics();
     check();

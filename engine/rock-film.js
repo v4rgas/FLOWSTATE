@@ -23,9 +23,9 @@ export function rockFilm(sim,maps) {
   const row=j=>ZMIN+dz*(j+.5);
 
   // A pair of halo cells carries pressure around the obstruction. Keep
-  // the waterfall, submerged till and dry talus out of the update list.
+  // submerged till and dry talus out of the update list.
   for(const {x,z,rx,rz} of rocks) {
-    if(z<lo||z>hi||z>-57&&z< -29)continue;
+    if(z<lo||z>hi)continue;
     const reach=1.2*Math.max(rx,rz);
     const a=Math.floor((z-reach-ZMIN)/dz)-2,b=Math.ceil((z+reach-ZMIN)/dz)+2;
     for(let j=a;j<=b;j++){
@@ -43,7 +43,6 @@ export function rockFilm(sim,maps) {
     const mid=Math.round((center(z)+32)*1024),span=Math.round(width(z)*1024);
     data[4*offset]=mid>>8;data[4*offset+1]=mid&255;
     data[4*offset+2]=span>>8;data[4*offset+3]=span&255;
-    if(z>-54&&z< -31)continue;
     const fade=smooth(lo,lo+6,z)*(1-smooth(hi-6,hi,z));
     for(let i=1;i<nx-1;i++) {
       const k=j*nx+i;
@@ -155,7 +154,7 @@ export const rockFilmGLSL=/* glsl */`
     runoffBump=vec4(0.);
     // Resolve the surface gradient before the sparse wet-only branch.
     vec3 X=1.72*positionW,dPdx=dFdx(X),dPdy=dFdy(X);
-    if(waterline>-.175&&waterline<1.25&&positionW.z> -177.&&positionW.z<158.){
+    if(waterline>-.175&&waterline<1.25){
       vec2 coat=coatAt(positionW)*1.13;
       float jet=smoothstep(.05,.48,coat.y);
       float breakUp=.10*(exposure.a-.5)+.11*(growth-.17)-.081*exposure.b+.08*(crevice-.56);

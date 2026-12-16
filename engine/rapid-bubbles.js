@@ -252,7 +252,7 @@ export function createRapidBubbles(renderer,pass,draw,u,low){
   let a=make(),b=make();
   const frame=new T.Vector3(),sun=new T.Vector2(),direction=new T.Vector3(),position=new T.Vector3();
   const prev=new T.Matrix4(),last=new T.Matrix4();
-  const uniforms={...u,atlas:u.siltGrain,frame:{value:frame},sunScreen:{value:sun},veil:u.plumeMap,
+  const uniforms={...u,frame:{value:frame},sunScreen:{value:sun},veil:u.plumeMap,
     pv:{value:null},previousPV:{value:prev},oldPoints:{value:null},dt:{value:0},fresh:{value:true},shutter:{value:0}};
   const move=simple?null:pass(step,uniforms);
   if(move)move.material.name='Rapid bubble trajectories';

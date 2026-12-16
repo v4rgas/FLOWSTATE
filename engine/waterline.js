@@ -1,5 +1,4 @@
-import {center,width} from './world.js';
-import {surfaceLevel} from './river-level.js';
+import {center,width,level,ZMIN,ZMAX} from './world.js';
 
 // A spherical port centred at the eye. A ray leaves this glass either in
 // air or under water. Its first visible surface face gives the side, even
@@ -7,31 +6,16 @@ import {surfaceLevel} from './river-level.js';
 export const portRadius=.204;
 const portSpeed=2.14;
 
-// Signed horizontal distance to the swim corridor between the two
-// shoulders of the plunge pool. The upstream limit leaves room for
-// the camera port in front of the falling sheets. Test the actual bed,
-// jet envelope and rock roofs separately when moving the camera.
-export function poolMargin(x,z){
-  return Math.min(z+29.4,-16-z,x+13.5,2.8-x);
-}
-
-// The submerged camera can move through the active part of the local
-// pressure tile. Stay inside its banks and the fine surface mesh.
+// The submerged camera can move anywhere inside the banks, clear of the
+// fine surface mesh's edges and of the closing moraines at both ends.
 export function chuteMargin(x,z){
-  return Math.min(z-39,81-z,width(z)-1.65-Math.abs(x-center(z)));
+  return Math.min(z-ZMIN-4,ZMAX-4-z,width(z)-1.65-Math.abs(x-center(z)));
 }
 
-// A wet ray can reach the rock behind a fall without crossing a
-// modeled surface. Near the moving toe, use the side of the glass it
-// left. The clearance and direction can both be in homogeneous units.
-// Beyond the splash zone trust the water mesh on steep waves.
+// Trust the water mesh for the side of the glass a ray leaves from,
+// except in a rapid, where the local surface sample is sharper.
 export const portClip=/* glsl */`
   uniform vec3 portPlane;
-  bool wetToe(vec3 d,float clearance,float w){
-    // A small margin allows for a crest sampled between mesh vertices.
-    return clearance<.39*w&&dot(portPlane.xz,d.xz)+${portRadius}*d.y
-          +(portPlane.y+.018)*length(d)<0.;
-  }
   bool wetRay(float tag,vec3 delta,float w,vec3 eye,float surface){
     if(tag<.65)return tag<.29;
     #ifdef CHUTE_PORT
@@ -41,35 +25,33 @@ export const portClip=/* glsl */`
       }
     #endif
     float gap=delta.y-(surface-eye.y)*w;
-    return gap<0.||(eye.z<0.&&wetToe(delta,gap,w));
+    return gap<0.;
   }
 `;
 
 const sample={};
 function crest(ctx,x,z,lead){
   ctx.sim.sample(x,z,sample,true);
-  return surfaceLevel(ctx.sim,z)+sample.wave+ctx.water.surfaceAt(x,z,sample,lead);
+  return level(z)+sample.wave+ctx.water.surfaceAt(x,z,sample,lead);
 }
 export function setMedium(ctx,lead=0){
   const {camera,sim,params}=ctx;
-  const eye=camera.position, h=eye.y-surfaceLevel(sim,eye.z);
+  const eye=camera.position, h=eye.y-level(eye.z);
   // The pointer and audio need the geometric side even when a survey
   // palette disables the optical interface and its post-processing.
-  const pool=poolMargin(eye.x,eye.z)>0;
   const chute=!!ctx.nav?.chute&&!ctx.game?.active&&!ctx.study?.active&&chuteMargin(eye.x,eye.z)>0;
   ctx.chute=chute;
-  const wetRegion=eye.z>=159||pool||chute;
-  ctx.belowSurface=wetRegion&&h<0;
-  const optics=wetRegion&&params.view==='natural';
+  ctx.belowSurface=chute&&h<0;
+  const optics=chute&&params.view==='natural';
   // The immersion controls use the steady stage. The lens follows the
   // local impact waves, including the displacement under a passing crest.
-  const moving=(pool||chute)&&optics&&Math.abs(h)<(chute?1.4:.9)&&ctx.water?.surfaceAt;
+  const moving=optics&&Math.abs(h)<1.4&&ctx.water?.surfaceAt;
   const optical=moving?eye.y-crest(ctx,eye.x,eye.z,lead):h;
   const submerged=optics&&optical<0;
   // Keep both mesh faces through the entire swept height of a breaking
   // roller. Its local slope and orbital shift can carry the nearest crest
   // across the eye even when the broad pressure estimate is lower.
-  const waterline=optics&&(chute?h>-.99&&h<1.34:Math.abs(optical)<(pool?.32:.405));
+  const waterline=optics&&h>-.99&&h<1.34;
   if(waterline){
     const p=ctx.portPlane??=new Float32Array(3);
     if(moving){

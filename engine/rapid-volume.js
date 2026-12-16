@@ -3,6 +3,7 @@
 // the camera or lifting a wave never drags the whole bubble cloud with it.
 import * as T from '../node_modules/three/build/three.module.js';
 import {renderTarget} from './targets.js';
+import {level} from './world.js';
 
 export const rapidSpan=12,rapidCeiling=1.14,rapidHeight=2.88;
 export function rapidGrid(low=false){
@@ -10,21 +11,23 @@ export function rapidGrid(low=false){
   // in the displacement map as well as in the air atlas.
   return {n:low?64:96,count:low?16:24,top:low?192:256,snap:.375};
 }
-export function rapidRows(rows,z){
-  const r=rows/66;
-  const start=Math.max(0,4*Math.floor((z-30-rapidSpan/2-.9)*r/4));
-  const end=Math.min(rows,4*Math.ceil((z-30+rapidSpan/2+.9)*r/4));
-  return [start,end];
-}
-// Coordinates: x,z at the centre, inverse width, increase in flood stage.
-// Within this reach level(z) has no delta, waterfall or tributary terms.
+// The surface datum is the course level, sampled on whole metres of z
+// from rapidFrame.w. Ledges step up to 1.2 m inside the 12 m window, so a
+// straight grade would push the relief out of its 4 m encoding range.
+export const datumRows=18;
+const rapidDatumGLSL=/* glsl */`
+  uniform vec4 rapidFrame; // centre x, centre z, 1/span, z of the first datum row
+  uniform float rapidLevels[${datumRows}];
+  float rapidDatum(float z){
+    float t=clamp(z-rapidFrame.w,0.,${datumRows-1}.);
+    int i=min(int(t),${datumRows-2});
+    return mix(rapidLevels[i],rapidLevels[i+1],t-float(i));
+  }
+`;
 export const rapidCoordinates=/* glsl */`
-  uniform vec4 rapidFrame;
+  ${rapidDatumGLSL}
   uniform highp sampler2D rapidTop;
   vec2 rapidUV(vec2 p){return .5+(p-rapidFrame.xy)*rapidFrame.z;}
-  float rapidDatum(float z){
-    return -.006*z-4.5*smoothstep(21.,87.,z)+rapidFrame.w;
-  }
   float rapidLevel(vec2 p){
     vec2 uv=rapidUV(p);
     float hold=1.-smoothstep(.418,.495,max(abs(uv.x-.5),abs(uv.y-.5)));
@@ -63,7 +66,7 @@ export const rapidAtlas=/* glsl */`
 `;
 
 const captureSurface=/* glsl */`
-  uniform vec4 rapidFrame;
+  ${rapidDatumGLSL}
   uniform float mapTexel;
   layout(location=1) out highp vec4 waterOut;
   void main(){
@@ -71,8 +74,7 @@ const captureSurface=/* glsl */`
     vec4 foam=detail(vGrid);
     // Calc derivatives on the orthographic raster, in world space. A
     // steep downstream face and a colliding horizontal flow feed air.
-    float grade=-.006*vWorld.z-4.5*smoothstep(21.,87.,vWorld.z);
-    float relief=vWorld.y-grade-rapidFrame.w;
+    float relief=vWorld.y-rapidDatum(vWorld.z);
     vec2 u=vHydro.xy;
     vec2 slope=vec2(dFdx(relief),dFdy(relief))/mapTexel;
     float climb=clamp(dot(slope,u),-3.,3.);
@@ -85,7 +87,7 @@ const captureSurface=/* glsl */`
     float plunge=energy*crush;
     float source=smoothstep(.10,.96,.76*gas+.51*film+.46*plunge);
     float wet=smoothstep(.015,.24,load.g);
-    gl_FragColor=vec4(.5+.25*relief,clamp(.25*(load.g-load.a+rapidFrame.w),0.,1.),
+    gl_FragColor=vec4(.5+.25*relief,clamp(.25*(load.g-load.a),0.,1.),
                       source*wet,energy*wet);
     waterOut=vec4(.5+u/20.,plunge*wet,film*wet);
   }
@@ -123,12 +125,12 @@ const airStep=/* glsl */`
     float jet=exp(-depth*1.94);
     if(!fresh&&edge<.5){
       // Use the change in elevation seen by the moving water, rather
-      // than a camera-space change. Only the top layers follow it fully.
+      // than a camera-space change. Both frames share the absolute datum.
+      // Only the top layers follow it fully.
       float last=(textureLod(oldTop,q,0.).r-.5)*4.;
-      float ref=rapidFrame.w-older.w;
-      float rise=clamp(roof-last+ref,-2.6*dt,2.6*dt);
+      float rise=clamp(roof-last,-2.6*dt,2.6*dt);
       float lift=jet*(.78*rise-dt*down)+dt*energy*(1.52*noise.b+.103);
-      float origin=h+ref-lift*smoothstep(.01,.28,overBed);
+      float origin=h-lift*smoothstep(.01,.28,overBed);
       // Separate buoyant slip for small and coarse bubbles. At the air
       // interface escaping mass leaves the volume instead of reflecting.
       float small=origin-dt*.058, large=origin-dt*.23;
@@ -153,16 +155,16 @@ const airStep=/* glsl */`
 `;
 
 export function createRapidVolume(ctx,geometry,columns,uniforms,vertex,shared,defines){
-  const {sim,camera,renderer,low}=ctx;
+  const {camera,renderer,low}=ctx;
   const {n,count,top,snap}=rapidGrid(low);
   const type=renderer.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType;
   const surface=()=>renderTarget(renderer,top,top,{type,count:2});
   const volume=()=>renderTarget(renderer,n*4,n*(count/4),{type,format:T.RGFormat,depthBuffer:false});
   let surfaceA=surface(),surfaceB=surface(),a=volume(),b=volume();
-  const frame=new T.Vector4(0,0,1/rapidSpan,0);
+  const frame=new T.Vector4(0,0,1/rapidSpan,0),levels=new Float32Array(datumRows);
   const size=new T.Vector4(n,count,1/n,4/count);
   const u={
-    rapidFrame:{value:frame},rapidSize:{value:size},rapidTop:{value:null},rapidWater:{value:null},
+    rapidFrame:{value:frame},rapidLevels:{value:levels},rapidSize:{value:size},rapidTop:{value:null},rapidWater:{value:null},
     rapidAir:{value:null},oldTop:{value:null},older:{value:frame.clone()},clock:uniforms.clock,
     atlas:uniforms.atlas,dt:{value:0},fresh:{value:true}
   };
@@ -171,12 +173,21 @@ export function createRapidVolume(ctx,geometry,columns,uniforms,vertex,shared,de
   bed.index=geometry.index;
   for(const [name,a] of Object.entries(geometry.attributes))bed.setAttribute(name,a);
   const rows=bed.attributes.position.count/(columns+1)-1;
+  const stations=Float32Array.from({length:rows+1},(_,j)=>bed.attributes.position.getZ(j*(columns+1)));
+  // Rows of the strip under the window. The index buffer runs in bands
+  // of four rows, so the range must start and end on a band edge.
+  function window(z){
+    let lo=0,hi=rows;
+    while(lo<rows&&stations[lo+1]<z-rapidSpan/2-.9)lo++;
+    while(hi>0&&stations[hi-1]>z+rapidSpan/2+.9)hi--;
+    return [4*Math.floor(lo/4),Math.min(rows,4*Math.ceil(hi/4))];
+  }
   const position='gl_Position = vClip;';
   if(!vertex.includes(position))throw new Error('Missing river vertex projection');
   const mesh=new T.Mesh(bed,new T.ShaderMaterial({
-    uniforms:{...uniforms,rapidFrame:u.rapidFrame,mapTexel:{value:rapidSpan/top},moving:{value:false}},
-    vertexShader:'uniform vec4 rapidFrame;\n'+vertex.replace(position,
-      'gl_Position=vec4((vWorld.xz-rapidFrame.xy)*(2.*rapidFrame.z),-(vWorld.y-rapidFrame.w+3.0)*.159,1.);'),
+    uniforms:{...uniforms,rapidFrame:u.rapidFrame,rapidLevels:u.rapidLevels,mapTexel:{value:rapidSpan/top},moving:{value:false}},
+    vertexShader:rapidDatumGLSL+vertex.replace(position,
+      'gl_Position=vec4((vWorld.xz-rapidFrame.xy)*(2.*rapidFrame.z),-(vWorld.y-rapidDatum(vWorld.z)+3.0)*.159,1.);'),
     fragmentShader:shared+captureSurface,defines:{...defines},side:T.DoubleSide,name:'Water above the rapids'
   }));
   const advance=new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({
@@ -190,18 +201,19 @@ export function createRapidVolume(ctx,geometry,columns,uniforms,vertex,shared,de
   function update(time){
     const {x,z}=camera.position;
     const nx=snap*Math.round(x/snap),nz=snap*Math.round(z/snap);
-    const rise=sim.surging?sim.stage(nz):0;
     const age=time-latest;
     const shift=nx!==frame.x||nz!==frame.y;
-    if(latest>=0&&time===shown&&!shift&&rise===frame.w)return;
+    if(latest>=0&&time===shown&&!shift)return;
     // Keep the exact new silhouette for *every* displayed frame,
     // including displays faster than the tracer transport. A stores the
     // roof seen by the last completed solve. B can be redrawn in place.
     const advanceGas=latest<0||age<0||age>=1/80||shift;
     u.dt.value=Math.max(0,Math.min(.10,age));
     u.fresh.value=latest<0||age<0||age>.22||Math.abs(nx-frame.x)+Math.abs(nz-frame.y)>6;
-    frame.set(nx,nz,1/rapidSpan,rise);
-    const [lo,hi]=rapidRows(rows,nz);
+    const base=Math.floor(nz)-datumRows/2+1;
+    frame.set(nx,nz,1/rapidSpan,base);
+    for(let i=0;i<datumRows;i++)levels[i]=level(base+i);
+    const [lo,hi]=window(nz);
     bed.setDrawRange(lo*columns*6,(hi-lo)*columns*6);
     const prev=renderer.getRenderTarget(),gl=renderer.getContext?.();
     try {

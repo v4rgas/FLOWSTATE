@@ -1,6 +1,6 @@
 import * as T from '../node_modules/three/build/three.module.js';
 import {shoreGain} from './swash.js';
-import {ZMIN,ZMAX,LIP,TOE,center,width,level,rand,smooth,clamp} from './world.js';
+import {ZMIN,ZMAX,center,width,level,rand,smooth,clamp} from './world.js';
 
 const MAX=6;
 const eventsGLSL=/* glsl */`
@@ -305,9 +305,8 @@ export function makeStones(ctx,group) {
   const interval=1/8,substeps=15; // Match the hydraulic velocity updates in hydro.js.
   let elapsed=0;
   const head=(x,z)=>level(z)+sim.sample(x,z,nearby,true).wave;
-  const stage=z=>sim.stage?.(z)??sim.rise?.(z)??0;
   function wet(x,z,surface=false) {
-    if(z<ZMIN||z>ZMAX||(z>LIP-.37&&z<TOE+.27)||Math.abs(x-center(z))>=width(z))return false;
+    if(z<ZMIN||z>ZMAX||Math.abs(x-center(z))>=width(z))return false;
     sim.sample(x,z,sample,surface);
     return sample.depth>.026;
   }
@@ -384,15 +383,9 @@ export function makeStones(ctx,group) {
       const visible=age<.91;
       if(visible){
         depth[count]=e.depth;
-        const fade=shoreGain(e.x-center(e.z),width(e.z),e.z);
+        const fade=shoreGain(e.x-center(e.z),width(e.z));
         let y=level(e.z)+sample.wave*fade+(ctx.water?.surfaceAt?.(e.x,e.z,sample)??0);
-        let grade=(head(e.x,e.z+.22)-head(e.x,e.z-.22))/.44;
-        // Midpoint advection already uses the local discharge. Fit the rim
-        // to the moving stage as well, including the slope of the front.
-        if(sim.surging || sim.flood?.active){
-          y+=stage(e.z);
-          grade+=(stage(e.z+.22)-stage(e.z-.22))/.44;
-        }
+        const grade=(head(e.x,e.z+.22)-head(e.x,e.z-.22))/.44;
         const cross=(head(e.x+.22,e.z)-head(e.x-.22,e.z))/.44;
         waterline.value[count].set(y,clamp(cross,-.35,.35),clamp(grade,-.35,.35),e.phase);
         axes.value[count].set(e.dx,e.dz,sample.vx,sample.vz);

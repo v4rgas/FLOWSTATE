@@ -1,6 +1,6 @@
 import * as T from '../node_modules/three/build/three.module.js';
 import {portRadius} from './waterline.js';
-import {rapidCoordinates} from './rapid-volume.js';
+import {rapidCoordinates,datumRows} from './rapid-volume.js';
 
 // In a surface crossing the water is much closer than the focus plane.
 // Use the separation at the *exit point* of each camera ray. The centre of
@@ -77,7 +77,7 @@ export function apertureKernel(height,out=new Float32Array(48)){
 
 export function createPortFocus(pass,target,draw,input,near){
   const basis=new T.Matrix3(),taps=new Float32Array(48);
-  const u={closePort:{value:false},rapidFrame:{value:new T.Vector4()},rapidTop:{value:null},
+  const u={closePort:{value:false},rapidFrame:{value:new T.Vector4()},rapidLevels:{value:new Float32Array(datumRows)},rapidTop:{value:null},
     portEye:{value:new T.Vector3()},portMap:{value:basis},portScale:{value:new T.Vector2()},
     shallowFocus:{value:near.texture},wideFocus:{value:null}};
   let texture,blur,spread,height=0;
@@ -87,6 +87,7 @@ export function createPortFocus(pass,target,draw,input,near){
     if(!u.closePort.value)return;
     u.rapidTop.value=rapid.u.rapidTop.value;
     u.rapidFrame.value=rapid.u.rapidFrame.value;
+    u.rapidLevels.value=rapid.u.rapidLevels.value;
     const camera=ctx.camera;
     u.portEye.value=camera.position;
     basis.setFromMatrix4(camera.matrixWorld);

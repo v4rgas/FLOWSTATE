@@ -16,9 +16,7 @@ function rockCell(boxes,cell,j,s){
 function order(geometry,offsets,boxes){
   const length=offsets.length-1;
   const {herbs:grass,rockBar}=geometry.userData;
-  // The densely modelled stands end at z = 214. Beyond them, keep the
-  // islet trees in their own suffix so the mirror can skip them together.
-  if(length<16||(!rockBar&&!grass&&geometry.boundingSphere?.center.z>214))return;
+  if(length<16)return;
   const indices=geometry.index.array;
   let x=0,z=0,xx=0,xz=0,zz=0;
   for(let j=0,k=0;j<length;j++,k+=6){
@@ -33,14 +31,10 @@ function order(geometry,offsets,boxes){
   const stretch=rockBar?2.6:1;
   const angle=.5*Math.atan2(2*stretch*(xz-x*z),(rockBar?stretch*stretch:2)*(zz-z*z)-(xx-x*x));
   const edge=Math.abs(x)+Math.sqrt(Math.max(0,xx-x*x));
-  // Start with the near end for the usual views. The falls and rapids
-  // are seen looking upstream. Follow the flow below the Narrows,
-  // then approach the islets from the east side of the inlet.
-  const facing=rockBar&&(z<55||z>220)?-.5:.5;
-  const dx=facing*Math.sin(angle),dz=facing*Math.cos(angle);
-  // Most views above the playable channel look back towards the falls.
-  // Start with their nearer foliage. Below it, follow the boat route.
-  const direction=!rockBar&&z<0?-1:1;
+  // Views follow the boat downstream. Draw the upstream end first so
+  // the nearer foliage fills the depth buffer before the far stands.
+  const dx=.5*Math.sin(angle),dz=.5*Math.cos(angle);
+  const direction=1;
   const cell=new Int32Array(length);
   let lo=Infinity,hi=-Infinity,last=-1;
   for(let j=0,k=0;j<length;j++,k+=6){

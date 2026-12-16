@@ -4,12 +4,12 @@ import {Scene,PerspectiveCamera} from 'three'
 import {createGame,ejectJolt} from './engine/kayak.js'
 import {createHydro,riverFlow} from './engine/hydro.js'
 import {stepHull,collide,waterState,contactState} from './engine/paddling.js'
-import {rocks,level,center,width,clamp} from './engine/world.js'
+import {rocks,level,center,width,clamp,FINISH} from './engine/world.js'
 
 // Run the river from its start at the game's flow. `strokes(game)`
 // returns the blade input for each frame.
 function play(strokes,{seconds=3,each=()=>{}}={}){
-  const camera=new PerspectiveCamera(64,16/9),sim=createHydro({narrows:'table'})
+  const camera=new PerspectiveCamera(64,16/9),sim=createHydro()
   const river={flow:riverFlow,erosion:false}
   sim.update(0,river)
   let game
@@ -204,7 +204,7 @@ test('after a spill the blades do nothing and a restart seats the paddler again'
 // Plan a line down the river, 1 m at a time, through 0.25 m lateral cells
 // that keep 1.1 m clear of every rock standing proud of the water.
 function plan(){
-  const rows=[],from=-6,to=170,proud=rocks.filter(r=>r.y+r.ry>level(r.z)+.08)
+  const rows=[],from=-6,to=FINISH+6,proud=rocks.filter(r=>r.y+r.ry>level(r.z)+.08)
   for(let z=from;z<=to;z++){
     const row=[]
     for(let x=-width(z)+1;x<=width(z)-1;x+=.25){
@@ -239,7 +239,7 @@ function plan(){
     return center(z)+line[a]+(line[b]-line[a])*(j-a)
   }
 }
-test('a pilot who paddles a planned line reaches the lake in under 40 s',()=>{
+test('a pilot who paddles a planned line finishes the reach in under 40 s',()=>{
   const line=plan()
   let arrived=Infinity,outcome,last=0
   // Aim a little ahead on the line. A forward stroke on the far side
@@ -253,6 +253,6 @@ test('a pilot who paddles a planned line reaches the lake in under 40 s',()=>{
   },{seconds:40,each(game,t){
     if(game.result){arrived=t;outcome=game.result.outcome;return false}
   }})
-  assert.equal(outcome,'lake')
+  assert.equal(outcome,'finish')
   assert.ok(arrived<40)
 })
