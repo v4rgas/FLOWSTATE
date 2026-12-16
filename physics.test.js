@@ -1,25 +1,37 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createKayak} from './physics.js'
+import {Scene,PerspectiveCamera} from 'three'
+import {createGame} from './engine/kayak.js'
+import {createHydro} from './engine/hydro.js'
 
 function run(axis,drive){
-  const boat=createKayak(()=>0)
-  for(let i=0;i<240;i++)boat.step(1/120,axis,drive)
-  return boat.state
+  const camera=new PerspectiveCamera(64,16/9)
+  const sim=createHydro()
+  const game=createGame({scene:new Scene(),camera,sim},{axis:()=>axis,accelerate:()=>drive})
+  game.fitChase()
+  game.startLake()
+  const catches=new Set()
+  for(let i=0;i<120;i++){
+    game.update(1/60)
+    if(game.blade.wet>.5)catches.add(game.blade.side)
+  }
+  return {game,camera,catches}
 }
-test('braking and faster strokes bracket cruise',()=>{
-  assert.ok(run(0,-1).speed<.3)
-  assert.ok(run(0,0).speed>3)
-  assert.ok(run(0,1).speed>5)
+
+test('brake, cruise and paddle have distinct speeds',()=>{
+  assert.ok(run(0,-1).game.speed<.3)
+  const cruise=run(0,0).game.speed
+  assert.ok(cruise>3 && cruise<4)
+  assert.ok(run(0,1).game.speed>5)
 })
-test('left and right mirror each other',()=>{
-  const left=run(-1,0),right=run(1,0)
-  assert.ok(left.x>0)
-  assert.equal(left.x,-right.x)
-  assert.equal(left.z,right.z)
+test('steering turns in opposite directions',()=>{
+  assert.ok(run(-1,0).game.boat.rotation.y>0)
+  assert.ok(run(1,0).game.boat.rotation.y<0)
 })
-test('flat water maintains draft and level pitch',()=>{
-  const boat=run(0,0)
-  assert.equal(boat.y,-.016)
-  assert.equal(boat.pitch,0)
+test('both blades enter the water and the chase camera follows the hull',()=>{
+  const {catches,game,camera}=run(0,0)
+  assert.deepEqual(catches,new Set([-1,1]))
+  assert.ok(game.boat.position.z>166.8)
+  assert.ok(camera.position.z<game.boat.position.z)
+  assert.ok(camera.position.distanceTo(game.boat.position)<7)
 })

@@ -1,11 +1,12 @@
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
 # Only serve the local kayak and its runtime dependencies.
 files = {
-    '/', '/index.html', '/kayak.svg', '/main.js', '/lake.js', '/physics.js',
-    '/outfitting.js', '/textures/cove.png', '/textures/dry_river_pebbles_diff.webp',
-    '/textures/gravelly_sand_diff.webp', '/node_modules/three/build/three.module.js',
+    '/', '/index.html', '/kayak.svg', '/main.js', '/outfitting.js',
+    *('/'+str(p) for pattern in ['engine/*.js','terrain/*.webp'] for p in Path('.').glob(pattern)),
+    '/node_modules/three/build/three.module.js',
     '/node_modules/three/build/three.core.js',
 }
 
