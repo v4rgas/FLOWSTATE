@@ -16,6 +16,7 @@ export const flowGLSL=/* glsl */`
     // Centred differences commute with both spatial and temporal
     // interpolation. A clamped tap shortens the span at the outer edge.
     vec2 edge=clamp(.5+min(uv,1.-uv)/stepUV,vec2(0.),vec2(1.));
+    edge.y=1.;
     vec4 d=texture(channel,vec3(uv,3.));
     return mix(d.xy,d.zw,flowTime)*edge;
   }
@@ -54,6 +55,7 @@ export function flowMap(sim, renderer) {
   const pixels=linearFloat?data:new Uint16Array(data.length);
   const toHalf=linearFloat?null:halfWriter(data,pixels);
   const channel=new THREE.DataArrayTexture(pixels,nx,nz,4);
+  channel.wrapT=THREE.RepeatWrapping;
   channel.type=linearFloat?THREE.FloatType:THREE.HalfFloatType;
   channel.magFilter=channel.minFilter=THREE.LinearFilter;
   const velocity=data.subarray(0,count),surface=data.subarray(count,2*count);
@@ -154,9 +156,10 @@ export function flowMap(sim, renderer) {
     // Both wave samples include the current impulse. Reuse the stencil
     // between hydraulic ticks, even while interpolation advances.
     // Include one neighbour beyond each end of the centred stencil.
-    const start=Math.max(0,begin-stride),limit=Math.min(count,end+stride);
+    const wraps=begin<=stride||end>=count-stride;
+    const start=wraps?0:begin-stride,limit=wraps?count:end+stride;
     for(let row=start;row<limit;row+=stride){
-      const up=Math.max(0,row-stride),down=Math.min(count-stride,row+stride);
+      const up=row?row-stride:count-stride,down=(row+stride)%count;
       for(let x=0;x<stride;x+=4){
         const j=row+x;
         const left=row+Math.max(0,x-4),right=row+Math.min(stride-4,x+4);

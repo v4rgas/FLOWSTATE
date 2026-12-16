@@ -13,18 +13,18 @@ function contact(range,radius,dip,height,span) {
   return smooth(0,.15,height-dip)*(1-.5*(t+t*t*(3-2*t)));
 }
 
-export function createRockCurrent(rocks,grid) {
-  const {nx,nz,dz,vx,vz,depth,row:rowOf,station}=grid,entries=[];
+export function createRockCurrent(rocks,grid,start,end) {
+  const {nx,dz,vx,vz,depth,slot}=grid,entries=[];
   for(const {x,y,z,rx,ry,rz,rot} of rocks){
     if(y+ry<level(z)+.1)continue;
     const c=Math.cos(rot),s=Math.sin(rot),cross=Math.hypot(rx*c,rz*s);
     if(cross<.45||Math.abs(x-center(z))>width(z)+cross)continue;
     const size=smooth(.18,.53,cross);
     const span=1.5*Math.max(rx,rz)+2*dz;
-    const lo=Math.max(0,Math.floor(rowOf(z-span)+.5));
-    const hi=Math.min(nz,Math.ceil(rowOf(z+span)+.5));
-    for(let j=lo;j<hi;j++){
-      const row=station(j),along=row-z,dip=level(row)-y;
+    const lo=Math.max(start,Math.floor(z-span));
+    const hi=Math.min(end,Math.ceil(z+span));
+    for(let q=lo;q<hi;q++){
+      const j=slot(q),row=q+.5,along=row-z,dip=level(row)-y;
       if(dip>=ry)continue;
       const half=width(row),mid=center(row),step=2*half/nx;
       const da=.5*(center(row+dz)-center(row-dz));
@@ -61,8 +61,8 @@ export function createRockCurrent(rocks,grid) {
   }
   // Both samplers clamp to the first cell centre at each bank. A bank
   // record has slope m and normalizer 1/(1+m²).
-  for(let j=0;j<nz;j++){
-    const z=station(j),lo=z-.5*dz,hi=z+.5*dz;
+  for(let q=start;q<end;q++){
+    const j=slot(q),z=q+.5,lo=z-.5*dz,hi=z+.5*dz;
     const da=(center(hi)-center(lo))/dz,db=(width(hi)-width(lo))/dz;
     for(const side of [-1,1]){
       const k=j*nx+(side<0?0:nx-1),m=da+side*db;
@@ -75,13 +75,7 @@ export function createRockCurrent(rocks,grid) {
     const {xx,xz,zz,wet,bank}=entries[i];
     data.set([xx,xz,zz,wet,bank],5*i);
   }
-  // Compute the effect on the section current first. High and Economy
-  // then add the same local pressure response as on the original grid.
-  // Keep those bounded increments independent of the contact correction.
-  const active=new Uint32Array(index.length),delta=new Float64Array(index.length*2);
-  let count=0;
-  function project(){
-    count=0;
+  return function steer(){
     for(let i=0;i<index.length;){
       const k=index[i];
       let xx=0,xz=0,zz=0,n=0,m=0,bank=0;
@@ -115,18 +109,8 @@ export function createRockCurrent(rocks,grid) {
       }
       const before=x*x+z*z,after=u*u+v*v;
       const f=after>before?Math.sqrt(before/after):1;
-      active[count]=k;
-      delta[2*count]=f*u-x;
-      delta[2*count+1]=f*v-z;
-      count++;
+      vx[k]=f*u;
+      vz[k]=f*v;
     }
-  }
-  function commit(){
-    for(let i=0;i<count;i++){
-      const k=active[i];
-      vx[k]+=delta[2*i];
-      vz[k]+=delta[2*i+1];
-    }
-  }
-  return {project,commit};
+  };
 }

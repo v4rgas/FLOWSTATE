@@ -112,3 +112,37 @@ test('the river stays continuous after 10 km, including after eviction',()=>{
     assert.deepEqual(c.rocksNear(0,96),reference.rocksNear(0,96))
   }
 })
+
+import {createHydro,riverFlow} from './engine/hydro.js'
+import {river,collisionRows,rockRow} from './engine/world.js'
+import {extent} from './engine/window.js'
+
+test('the hydraulic ring keeps overlapping rows and pressure waves across the wrap',()=>{
+  const sim=createHydro()
+  sim.update(0,{flow:riverFlow})
+  sim.flowHistory()
+  const {grid}=sim
+  const data=grid.vx
+  for(const z of [0,extent,extent*2,10000]){
+    sim.advance(z)
+    const x=river.line(z)
+    sim.disturb(x,z)
+    sim.update(.04,{flow:riverFlow})
+    const before=sim.sample(x,z,{},true)
+    assert.ok(Number.isFinite(before.vz)&&before.depth>0)
+    sim.advance(z+48)
+    assert.deepEqual(sim.sample(x,z,{},true),before)
+    assert.equal(grid.vx,data)
+    assert.equal(grid.station(grid.row(z+.5)),z+.5)
+    const left=sim.sample(x,z-.00001),right=sim.sample(x,z+.00001)
+    for(const k in left)assert.ok(Math.abs(left[k]-right[k])<.002,k)
+  }
+})
+
+test('collision rows follow the paddler and restart',()=>{
+  const rows=collisionRows()
+  for(const z of [0,2000,5000,0]){
+    for(const rock of river.rocksNear(z,z+100))
+      assert.ok(rows.get(Math.floor(rock.z/rockRow)).includes(rock))
+  }
+})
