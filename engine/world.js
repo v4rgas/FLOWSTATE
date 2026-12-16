@@ -79,11 +79,16 @@ const BLEND = 16;
 // The planned line moves across the channel at most this much per metre
 // downstream, relative to the channel axis (the current's direction).
 export const lineSlope = .25;
-// The run gets harder with distance: d(z) = 1 - e^(-z/1500).
-export const difficulty = z => 1-exp(-max(0,z)/1500);
+// A logarithmic climb has no ceiling. Each doubling of distance adds
+// roughly the same challenge once the paddler is past the opening pools.
+export const difficulty = z => Math.log1p(max(0,z)/1500);
+// Tributaries add discharge smoothly as the catchment grows.
+export const flowGain = z => 1+.32*difficulty(z)**2;
 // Half width of the rock-free corridor around the planned line, m. The
 // hull is 0.68 m in beam and 2.76 m long.
-export const corridor = z => Math.max(.9,2-1.1*difficulty(z));
+// Negative clearance gradually admits larger rocks across the line.
+const clearance = z => 2-1.1*difficulty(z);
+export const corridor = z => max(0,clearance(z));
 
 export function course(seed=1) {
   seed |= 0;
@@ -93,8 +98,15 @@ export function course(seed=1) {
   const phase = rand(hash(seed,0,9))()*6.283;
   function pick(r,type,d) {
     const easy=EASY[type], hard=HARD[type], keys=new Set([...Object.keys(easy),...Object.keys(hard)]);
+    // Increase the odds of hard water. Probabilities stay positive even
+    // after the difficulty passes one, with occasional recovery pools.
     let total=0;
-    const weights=[...keys].map(k=>{const w=(easy[k]??0)*(1-d)+(hard[k]??0)*d;total+=w;return [k,w];});
+    const weights=[...keys].map(k=>{
+      const technical=k==='garden'||k==='ledge'||k==='narrows';
+      const w=((easy[k]??0)+(hard[k]??0)*d)*(technical?1+d:1);
+      total+=w;
+      return [k,w];
+    });
     let u=r()*total;
     for (const [k,w] of weights) if ((u-=w)<=0) return k;
     return weights[weights.length-1][0];
@@ -289,7 +301,7 @@ export function course(seed=1) {
     function clear(x,z,radius,top) {
       if (top<level(z)-.45) return true;
       for (let q=z-radius-1.4;q<=z+radius+1.4;q+=.5)
-        if (abs(x-line(q))-radius<corridor(q)) return false;
+        if (abs(x-line(q))-radius<clearance(q)) return false;
       return true;
     }
     function boulder(u,z,rx,ry,rz,top,rot=r()*Math.PI) {
@@ -319,7 +331,7 @@ export function course(seed=1) {
     const count=Math.round(L*s.density*(.8+.4*r()));
     for (let n=0;n<count;n++) {
       const z=s.z0+r()*L, rr=rapids(z);
-      const q=(.28+r()**2*1.4)*(.8+.25*rr)*(1+.25*s.d);
+      const q=(.28+r()**2*1.4)*(.8+.25*rr)*(1+.25*s.d/(1+.4*s.d));
       const u=(r()*2-1)*.9;
       if (boulder(u,z,q,q*.9,q*1.22,q*(r()*.88-.12)) && r()>.42)
         boulder(u+r()*.19,z+q*1.16,q*.54,q*.55,q*.59,q*.28);

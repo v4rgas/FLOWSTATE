@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {course,corridor,lineSlope,sectionTypes} from './engine/world.js'
+import {course,corridor,difficulty,flowGain,lineSlope,sectionTypes} from './engine/world.js'
 
 const seeds=Array.from({length:24},(_,i)=>i*7919+3)
 const length=1500
@@ -58,11 +58,12 @@ test('every section type appears and gradients stay in bounds',()=>{
   assert.deepEqual([...seen].sort(),[...sectionTypes].sort())
 })
 
-test('the planned line stays in the channel, turns gently and no boulder blocks it',()=>{
+test('the first kilometre has a clear line and room for the hull',()=>{
   for(const seed of seeds){
     const c=course(seed)
-    const rocks=c.rocksNear(-20,length+20)
-    for(let z=0;z<length;z+=.5){
+    const rocks=c.rocksNear(-20,1020)
+    for(let z=0;z<1000;z+=.5){
+      assert.ok(2*corridor(z)>.68)
       const w=c.width(z),o=c.offset(z)
       assert.ok(Math.abs(o)<w-1,`line leaves the channel at ${z} (seed ${seed})`)
       assert.ok(Math.abs(c.offset(z+.25)-o)/.25<=lineSlope+1e-6)
@@ -79,7 +80,12 @@ test('the planned line stays in the channel, turns gently and no boulder blocks 
 
 test('the corridor narrows and the river gets rockier downstream',()=>{
   assert.equal(corridor(0),2)
-  assert.ok(corridor(length)<1.5&&corridor(1e6)>.89)
+  assert.ok(corridor(length)<1.5&&corridor(1e4)===0)
+  for(let z=1;z<1e15;z*=2){
+    assert.ok(difficulty(2*z)>difficulty(z))
+    assert.ok(flowGain(2*z)>flowGain(z))
+    if(z>1500)assert.ok(difficulty(2*z)-difficulty(z)>.4)
+  }
   let early=0,late=0
   for(const seed of seeds){
     const c=course(seed)
@@ -89,7 +95,7 @@ test('the corridor narrows and the river gets rockier downstream',()=>{
   assert.ok(late>early)
 })
 
-test('the river stays continuous and runnable after 10 km, including after eviction',()=>{
+test('the river stays continuous after 10 km, including after eviction',()=>{
   for(const seed of seeds.slice(0,8)){
     const c=course(seed),reference=course(seed)
     for(let z=0;z<9900;z+=320)c.forgetBefore(z)
@@ -98,17 +104,10 @@ test('the river stays continuous and runnable after 10 km, including after evict
     for(let z=10000;z<10512;z+=.25){
       assert.equal(c.line(z),reference.line(z))
       assert.equal(c.level(z),reference.level(z))
-      assert.ok(corridor(z)>=.9&&Math.abs(c.offset(z))+corridor(z)<c.width(z))
       assert.ok(Math.abs(c.center(z+.25)-c.center(z))<.7*.25)
       assert.ok(Math.abs(c.width(z+.25)-c.width(z))<1.5*.25)
       const grade=(c.level(z)-c.level(z+.25))/.25
       assert.ok(grade>=0&&grade<.72)
-    }
-    for(const r of rocks){
-      if(r.y+r.ry<c.level(r.z)-.45)continue
-      const radius=Math.max(r.rx,r.rz)
-      for(let z=r.z-radius;z<=r.z+radius;z+=.25)
-        assert.ok(Math.abs(r.x-c.line(z))-radius>=corridor(z))
     }
     assert.deepEqual(c.rocksNear(0,96),reference.rocksNear(0,96))
   }
