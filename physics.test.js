@@ -117,15 +117,18 @@ test('a hull driven into a boulder stops at its face',()=>{
   assert.ok(body.z<boulder.z-reach)
   assert.ok(body.vz<.5)
 })
-test('the current pins a broadside hull against a boulder',()=>{
-  const body={x:boulder.x+.3,z:boulder.z-Math.max(boulder.rx,boulder.rz)-.5,vx:0,vz:0,yaw:Math.PI/2,turn:0,roll:0,rollRate:0,lean:0}
-  let z
+test('the current pins a broadside hull against a boulder and a downstream lean holds it upright',()=>{
+  // Port faces upstream, so leaning onto the rock is a positive lean.
+  const body={x:boulder.x+.3,z:boulder.z-Math.max(boulder.rx,boulder.rz)-.5,vx:0,vz:0,yaw:Math.PI/2,turn:0,roll:0,rollRate:0,lean:1}
+  let z,worst=0
   for(let i=0;i<120*6;i++){
     stepHull(body,1/120,uniform(0,2.5),dry)
     collide(body,level)
     if(i===119)z=body.z
+    worst=Math.max(worst,Math.abs(body.roll))
   }
   assert.ok(Math.abs(body.z-z)<.3)
+  assert.ok(worst<.6)
 })
 test('an idle boat drifts down the channel clear of the granite',()=>{
   let worst=0,outside=-Infinity
@@ -209,13 +212,35 @@ function eddyLine(speed,lean,brace){
   return low
 }
 test('crossing an eddy line flat rolls the hull upstream and a downstream lean keeps it upright',()=>{
-  assert.ok(eddyLine(2.5,0)<-.2)
-  assert.ok(eddyLine(2.5,1)>-.05)
+  assert.ok(eddyLine(4.5,0)<-.15)
+  assert.ok(eddyLine(4.5,1)>-.05)
 })
 test('a brace on the low side saves a hull caught on its upstream chine',()=>{
   // Past 1.25 rad the paddler swims.
   assert.ok(eddyLine(4.5,-1)<-1.25)
   assert.ok(eddyLine(4.5,-1,true)>-1)
+})
+// Ride a straight chute at 7.5 m/s whose cross-current swings 3.8 m/s
+// to each side every `period` s. The hips follow `lean(slip)` at the
+// game's quarter second, slip being the water's sideways speed past the
+// hull, positive to port. Returns the largest roll, rad.
+function chute(period,lean){
+  const body=hull({vz:7.5})
+  let worst=0
+  for(let i=0;i<120*10;i++){
+    const cross=3.8*Math.sin(2*Math.PI*i/120/period)
+    const s=Math.sin(body.yaw),c=Math.cos(body.yaw)
+    const slip=(cross-body.vx)*c-(7.5-body.vz)*s
+    body.lean+=clamp(lean(clamp(slip/.4,-1,1))-body.lean,-1/30,1/30)
+    stepHull(body,1/120,uniform(cross,7.5),dry)
+    worst=Math.max(worst,Math.abs(body.roll))
+  }
+  return worst
+}
+test('a hull leaned downstream rides a fast chute and one leaned upstream flips',()=>{
+  // Lowering the port chine is a negative lean.
+  for(const period of [1,1.5,3])assert.ok(chute(period,slip=>-slip)<.6)
+  assert.ok(chute(3,slip=>slip)>1.25)
 })
 test('a bow buried in a wave crest slows the hull',()=>{
   const coast=plow=>{

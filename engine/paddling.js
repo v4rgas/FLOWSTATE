@@ -30,7 +30,10 @@ const heel={
                    // at most 60 N m, under the peak righting moment, so a lean alone
                    // never rolls the hull past it
   edge:.5,         // the hips aim here at full lean, rad. Against the righting moment the hull settles near 21°
-  keel:.2,         // the water's side force acts this far below the centre of mass, m
+  mass:100,        // dry mass of boat and paddler, kg
+  seat:.1,         // m from the water's side force up to the seat. Loose hips pass the
+                   // paddler's lag to the hull there, not at his centre of mass
+  keel:.25,        // m from the water's side force up to the centre of mass
   trip:120,        // beyond this torque, N m, the hull skids sideways instead of tripping harder
   carve:8          // N m per (m/s)² of surge with the hull on its side: the lowered chine carves
 }
@@ -58,6 +61,7 @@ export const strength=300
 const resist=([linear,quadratic],v)=>v*(linear+quadratic*Math.abs(v))
 
 // Advance `body` {x,z,vx,vz,yaw,turn,roll,rollRate,lean} by dt seconds.
+// stepHull keeps the hull's velocity through the water in body.slipX,slipZ.
 // `lean` in [-1,1] is the paddler's hip input, positive to starboard. `water.flow[i]` {vx,vz}
 // is the current under strip i and `water.bed[i]` {load,bx,bz} the bed
 // under it (see sampleFlow). `water.plow` is the bow's wave resistance. `water.gx,gz` is the gradient of the water
@@ -87,11 +91,22 @@ export function stepHull(body,dt,water,blade){
     fv+=f
     torque+=arm*f
   }
-  // The side force acts below the centre of mass and trips the hull
-  // toward the side the water pushes it to. Edged the other way, the
-  // rounded bottom meets the water and the lever arm vanishes. Caught on
-  // the low chine, it grows.
-  let roll=clamp(1+1.5*edge*Math.sign(fv),0,1.8)*heel.trip*Math.tanh(heel.keel*fv/heel.trip)
+  // Two things trip the hull toward the side the water pushes it to.
+  // First, the dry mass lags when the hull's speed through the water
+  // changes sideways, as when an eddy line grabs the bottom. That change
+  // includes the contacts collide resolved since the last step. When the
+  // water itself swerves, its pressure carries the hull along with it,
+  // and a rock, the bed or the water's slope that holds the hull against
+  // the current (a pin, a steady slide down a tilted chute) changes
+  // nothing. Second, with the upstream chine low, the current piles onto
+  // the deck and keeps pushing it down however the hull is held. Edged
+  // downstream the bottom meets the flow and that push vanishes. Beyond
+  // `trip`, more with a caught chine, the hull skids instead of tripping.
+  const ux=body.vx-wx,uz=body.vz-wz
+  const sideways=heel.mass*((ux-(body.slipX??ux))*c-(uz-(body.slipZ??uz))*s)/dt
+  body.slipX=ux;body.slipZ=uz
+  const caught=Math.max(0,1.5*edge*Math.sign(fv)),most=heel.trip*(1+caught)
+  let roll=most*Math.tanh((heel.seat*sideways+caught*heel.keel*fv)/most)
   // The hull slides down the water surface like a block on a slope, so it
   // outruns the current down a drop and climbs the face of a standing wave.
   // Where the bed is shallower than the keel, the gravel carries part of

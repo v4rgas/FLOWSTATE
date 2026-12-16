@@ -192,7 +192,7 @@ export function createGame(ctx,input) {
       yaw:Math.atan((center(origin+3)-center(origin-3))/6)});
     water.gx=water.gz=0;
     impact=0;
-    Object.assign(body,{roll:0,rollRate:0,lean:0});capsized=false;
+    Object.assign(body,{roll:0,rollRate:0,lean:0,slipX:null,slipZ:null});capsized=false;
     Object.assign(plan,{side:-1,x:-rest.x,y:rest.y,z:rest.z,nx:0,ny:0,nz:1,pivot:.7});
     mode='rest';next=null;last=1;
     heave=bank=azimuth=elevation=viewAzimuth=viewElevation=hold=0;
