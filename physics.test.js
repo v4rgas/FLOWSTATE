@@ -6,14 +6,17 @@ import {createHydro,riverFlow} from './engine/hydro.js'
 import {stepHull,collide,waterState,contactState} from './engine/paddling.js'
 import {rocks,level,center,width,clamp} from './engine/world.js'
 
-// Run the river from its start at the game's flow. `strokes(game)`
-// returns the blade input for each frame.
-function play(strokes,{seconds=3,each=()=>{}}={}){
+// The paddler's input with nothing pressed, overridden by `keys`.
+const controls=(keys={})=>({stroke:{left:false,right:false},cruise:false,back:false,
+  rudder:{left:false,right:false},angle:0,lean:0,brace:false,...keys})
+// Run the river from its start at the game's flow. `input(game)` returns
+// the controls for each frame.
+function play(input,{seconds=3,each=()=>{}}={}){
   const camera=new PerspectiveCamera(64,16/9),sim=createHydro({narrows:'table'})
   const river={flow:riverFlow,erosion:false}
   sim.update(0,river)
   let game
-  game=createGame({scene:new Scene(),camera,sim},{strokes:()=>strokes(game)})
+  game=createGame({scene:new Scene(),camera,sim},{controls:()=>input(game)})
   game.fitChase()
   game.start()
   const catches=new Set()
@@ -25,13 +28,15 @@ function play(strokes,{seconds=3,each=()=>{}}={}){
   }
   return {game,camera,catches}
 }
-const run=(left,right,options)=>play(()=>({left,right}),options)
+const run=(keys,options)=>play(()=>controls(keys),options)
+const idle={},cruise={cruise:true},back={back:true}
+const left={stroke:{left:true,right:false}},right={stroke:{left:false,right:true}}
 const uniform=(vx,vz)=>{
   const water=waterState()
   for(const f of water.flow)Object.assign(f,{vx,vz})
   return water
 }
-const dry={x:0,z:0,vx:0,vz:0,nx:0,nz:1,wet:0}
+const dry={x:0,z:0,vx:0,vy:0,vz:0,nx:0,ny:0,nz:1,wet:0}
 // How far inside a boulder's section at the local waterline the point
 // lies, 0 outside. The surface slopes down a rapid, so take its level at
 // the point.
@@ -50,7 +55,7 @@ const boulder=rocks.find(r=>r.z>0&&r.z<150&&r.y+r.ry>level(r.z)+.3&&
 test('a flat blade pushes only when it moves face-on',()=>{
   const thrust=(vx,vz)=>{
     const body={x:0,z:0,vx:0,vz:0,yaw:0,turn:0}
-    stepHull(body,.01,uniform(0,0),{x:0,z:0,vx,vz,nx:0,nz:1,wet:1})
+    stepHull(body,.01,uniform(0,0),{...dry,vx,vz,wet:1})
     return body.vz
   }
   assert.ok(thrust(0,-1)>0)
@@ -99,7 +104,7 @@ test('the current pins a broadside hull against a boulder',()=>{
 })
 test('an idle boat drifts down the channel clear of the granite',()=>{
   let worst=0,outside=-Infinity
-  const {game}=run(0,0,{seconds:4,each(game){
+  const {game}=run(idle,{seconds:4,each(game){
     const {x,z}=game.boat.position
     outside=Math.max(outside,Math.abs(x-center(z))-width(z))
     for(const r of rocks)if(Math.abs(r.z-z)<4)worst=Math.max(worst,inside(r,x,z))
@@ -109,28 +114,28 @@ test('an idle boat drifts down the channel clear of the granite',()=>{
   assert.equal(worst,0)
 })
 test('paddling reaches a downstream mark sooner than drifting',()=>{
-  const mark=2,arrive=(left,right)=>{
+  const mark=2,arrive=keys=>{
     let at=Infinity
-    run(left,right,{seconds:4,each(game,t){
+    run(keys,{seconds:4,each(game,t){
       if(game.boat.position.z>mark)at=Math.min(at,t)
     }})
     return at
   }
-  const drift=arrive(0,0),paddle=arrive(1,1)
+  const drift=arrive(idle),paddle=arrive(cruise)
   assert.ok(drift<Infinity)
   assert.ok(paddle<drift-.2)
 })
 test('a stroke on one side turns the bow to the other side',()=>{
-  const idle=run(0,0).game.boat.rotation.y
-  assert.ok(run(1,0).game.boat.rotation.y<idle-.5)
-  assert.ok(run(0,1).game.boat.rotation.y>idle+.5)
+  const still=run(idle).game.boat.rotation.y
+  assert.ok(run(left).game.boat.rotation.y<still-.5)
+  assert.ok(run(right).game.boat.rotation.y>still+.5)
 })
 test('back-paddling holds the boat against the current',()=>{
-  const idle=run(0,0).game.boat.position.z
-  assert.ok(run(-1,-1).game.boat.position.z<idle-1.5)
+  const still=run(idle).game.boat.position.z
+  assert.ok(run(back).game.boat.position.z<still-1.5)
 })
 test('both blades enter the water and the chase camera follows the hull',()=>{
-  const {catches,game,camera}=run(1,1)
+  const {catches,game,camera}=run(cruise)
   assert.deepEqual(catches,new Set([-1,1]))
   const {position}=game.boat
   assert.ok(camera.position.z<position.z)
@@ -175,7 +180,7 @@ test('only a hard head-on hit jolts the hull enough to throw the paddler',()=>{
   assert.ok(jolt(4,1.05)<ejectJolt)
 })
 // Paddle flat out and never steer: the current sets the line.
-const ram=()=>({left:1,right:1})
+const ram=()=>controls(cruise)
 test('paddling flat out without steering ends in a swim',()=>{
   let at=null
   const {game}=play(ram,{seconds:35,each(game,t){if(game.ejected&&at===null)at=t}})
@@ -187,12 +192,12 @@ test('paddling flat out without steering ends in a swim',()=>{
 test('after a spill the blades do nothing and a restart seats the paddler again',()=>{
   const path=stroke=>{
     const z=[]
-    play(game=>game.ejected?stroke:ram(),{seconds:31,each(game){if(game.ejected)z.push(game.boat.position.z)}})
+    play(game=>game.ejected?controls(stroke):ram(),{seconds:31,each(game){if(game.ejected)z.push(game.boat.position.z)}})
     return z
   }
-  const pulled=path({left:1,right:1})
+  const pulled=path(cruise)
   assert.ok(pulled.length>60)
-  assert.deepEqual(pulled,path({left:0,right:0}))
+  assert.deepEqual(pulled,path(idle))
   const {game}=play(ram,{seconds:30})
   assert.equal(game.ejected,true)
   game.start()
@@ -249,7 +254,7 @@ test('a pilot who paddles a planned line reaches the lake in under 40 s',()=>{
     const turn=(yaw-last)*60;last=yaw
     const ahead=Math.max(3,.6*Math.abs(game.speed))
     const err=Math.atan2(Math.sin(Math.atan2(line(z+ahead)-x,ahead)-yaw),Math.cos(Math.atan2(line(z+ahead)-x,ahead)-yaw))-.35*turn
-    return err>.6?{left:-1,right:0}:err<-.6?{left:0,right:-1}:err>.15?{left:0,right:1}:err<-.15?{left:1,right:0}:{left:1,right:1}
+    return controls(err>.6?{...back,...left}:err<-.6?{...back,...right}:err>.15?right:err<-.15?left:cruise)
   },{seconds:40,each(game,t){
     if(game.result){arrived=t;outcome=game.result.outcome;return false}
   }})

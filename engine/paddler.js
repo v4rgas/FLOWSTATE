@@ -33,6 +33,9 @@ outfit(hull,shell,torso,oval,rider)
 const paddle=new T.Group()
 rider.add(paddle)
 const up=new T.Vector3(0,1,0),axis=new T.Vector3()
+// The shaft's pivot in front of the chest, in the heading frame: metres
+// to port, above the hull origin and forward of the cockpit.
+const pivot={x:0,y:.7,z:.24}
 function rod(radius){
   const part=new T.Mesh(new T.CylinderGeometry(radius,radius,1,12),new T.MeshStandardMaterial({color:dark}))
   rider.add(part)
@@ -55,20 +58,45 @@ const arms=[-1,1].map(side=>{
   const cap=oval(rider,0x155678,0,0,0,.077,.079,.079)
   return {side,upper,lower,joint,cap}
 })
-const blade={tip:new T.Vector3(),center:new T.Vector3(),face:new T.Vector3(),normal:new T.Vector3()}
-// feather in [0,1] flattens the shaft so the low blade clears the water on a
-// recovery stroke.
-function animate(phase,feather,surface,lead){
-  const s=Math.sin(phase),c=Math.cos(phase),drive=s*s,reach=2*s*c
-  torso.rotation.set(.16+.035*Math.cos(2*phase-.36),.377*Math.cos(phase-.16),.086*s,'YXZ')
-  paddle.position.set(-s*(.167-.25*c*c-.051*reach),.554-.062*drive+.1*feather,.283+.034*c*c+.054*reach)
-  const dy=.813*s*(1+.17*c*c)*(1-.6*feather),dz=-c*(.539-.143*drive+.394*drive**4)
-  axis.set(Math.sqrt(1-dy*dy-dz*dz),dy,dz)
-  paddle.quaternion.setFromUnitVectors(up,axis)
+const blade={tip:new T.Vector3(),center:new T.Vector3(),face:new T.Vector3(),normal:new T.Vector3(),other:new T.Vector3()}
+const root=new T.Vector3(),pivotAt=new T.Vector3(),turned=new T.Quaternion(),frame=new T.Matrix4(),across=new T.Vector3()
+// Place the blade centre at `target` {side,x,y,z} and turn its face to the
+// unit normal {nx,ny,nz}. Both use the hull's heading frame: x metres to
+// port, z forward of the cockpit and y above the water under the blade.
+// The shaft runs from there through a pivot in front of the chest, so the
+// hands follow the blade and the other blade swings high on the far side.
+function animate(target,surface,lead){
+  const s=Math.sin(hull.rotation.y),c=Math.cos(hull.rotation.y),{x:hx,y:hy,z:hz}=hull.position
+  const world=(x,z,v)=>v.set(hx+x*c+z*s,0,hz-x*s+z*c)
+  world(target.x,target.z,blade.center).y=surface(blade.center.x,blade.center.z,lead)+target.y
+  world(pivot.x,pivot.z,pivotAt).y=hy+pivot.y
+  hull.updateMatrix()
+  frame.copy(hull.matrix).invert()
+  blade.center.applyMatrix4(frame)
+  pivotAt.applyMatrix4(frame)
+  axis.subVectors(blade.center,pivotAt).normalize()
+  paddle.position.copy(blade.center).addScaledVector(axis,-.963)
+  // Normals take the transpose of the inverse transform: undo the
+  // rotation, then multiply by the non-uniform scale.
+  across.set(target.nx*c+target.nz*s,target.ny,target.nz*c-target.nx*s)
+    .applyQuaternion(turned.copy(hull.quaternion).invert()).multiply(hull.scale)
+  across.addScaledVector(axis,-across.dot(axis))
+  if(across.lengthSq()>1e-6){
+    across.normalize()
+    root.crossVectors(axis,across)
+    paddle.quaternion.setFromRotationMatrix(frame.makeBasis(root,axis,across))
+  }
+  // Lean the chest toward the blade, wind it with the reach and keep the
+  // head over the hips while the hull rolls under them.
+  const reach=T.MathUtils.clamp(target.z/.95,-1,1)
+  torso.rotation.set(.16+.06*Math.max(0,reach),-target.side*.4*reach,
+    -.75*hull.rotation.z-.3*target.side*Math.max(0,Math.abs(target.x)-.6),'YXZ')
   const along=d=>paddle.position.clone().addScaledVector(axis,d)
   connect(shaft,along(-.95),along(.95))
+  // Each hand keeps the grip on its own side of the chest.
+  const grip=axis.x<0?-.36:.36
   for(const {side,upper,lower,joint,cap} of arms){
-    const hand=along(side*.36)
+    const hand=along(side*grip)
     const shoulder=new T.Vector3(side*.191,.136,0).applyQuaternion(torso.quaternion).add(torso.position)
     cap.position.copy(shoulder)
     const elbow=shoulder.clone().lerp(hand,.48)
@@ -79,23 +107,23 @@ function animate(phase,feather,surface,lead){
     connect(upper,shoulder,elbow)
     connect(lower,elbow,hand)
   }
-  blade.side=axis.y>0?-1:1
-  blade.center.copy(paddle.position).multiply(hull.scale).applyQuaternion(hull.quaternion).add(hull.position)
-  blade.tip.copy(paddle.position).addScaledVector(axis,1.18*blade.side)
-    .multiply(hull.scale).applyQuaternion(hull.quaternion).add(hull.position)
-  blade.face.copy(paddle.position).addScaledVector(axis,.963*blade.side)
-    .multiply(hull.scale).applyQuaternion(hull.quaternion).add(hull.position)
-  // The blade ovals are thinnest along the paddle's local z. Normals take
-  // the inverse of the hull's non-uniform scale.
+  blade.side=target.side
+  blade.tip.copy(along(1.2)).applyMatrix4(hull.matrix)
+  root.copy(along(.72)).applyMatrix4(hull.matrix)
+  blade.center.copy(along(.963)).applyMatrix4(hull.matrix)
+  blade.other.copy(along(-.963)).applyMatrix4(hull.matrix)
+  // The blade ovals are thinnest along the paddle's local z.
   blade.normal.set(0,0,1).applyQuaternion(paddle.quaternion).divide(hull.scale)
     .applyQuaternion(hull.quaternion).normalize()
-  const {tip,center}=blade
-  const depth=surface(tip.x,tip.z,lead)-tip.y
-  const f=T.MathUtils.clamp(depth/Math.max(.01,center.y-tip.y),0,.46)
-  blade.x=T.MathUtils.lerp(tip.x,center.x,f)
-  blade.z=T.MathUtils.lerp(tip.z,center.z,f)
+  // The wet share of the blade, from tip to root, with 2 cm for the
+  // thickness of a blade lying flat.
+  const {tip}=blade
+  const low=surface(tip.x,tip.z,lead)-tip.y+.02,high=surface(root.x,root.z,lead)-root.y+.02
+  const wet=low<=0&&high<=0?0:low>=0&&high>=0?1:Math.max(low,high)/Math.abs(low-high)
+  blade.face.copy(low>high?tip:root).lerp(low>high?root:tip,wet/2)
+  blade.x=blade.face.x;blade.z=blade.face.z
   blade.y=surface(blade.x,blade.z,lead)
-  blade.wet=T.MathUtils.smoothstep(depth,.002,.24)
+  blade.wet=T.MathUtils.smoothstep(wet,0,.6)
 }
 hull.scale.set(.88,1,.81)
 return {boat:hull,rider,blade,animate}

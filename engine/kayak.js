@@ -19,6 +19,29 @@ const legPush=2.4, tumble=6;
 const swimDrag=1.1;
 // Keep watching the swimmer this long before the run ends, s.
 const watchSwim=2.5;
+// Strokes in the hull's heading frame: forward reach of the blade centre
+// at the catch and at the exit, its distance out from the keel at both
+// ends and at mid-stroke, m, and the time from catch to exit, s. A sweep
+// arcs wide to turn the hull. A back stroke and a reverse sweep run the
+// other way.
+const strokes={
+  forward:{from:.95,to:-.3,out:[.4,.4],time:.5},
+  sweep:{from:.95,to:-.95,out:[.6,1.05],time:.75},
+  back:{from:-.3,to:.9,out:[.5,.5],time:.55},
+  reverse:{from:-.95,to:.95,out:[.6,1.05],time:.75}
+};
+// The blade centre runs this deep at mid-stroke and clears the water by
+// this much at the catch and exit, m.
+const pull=.28,clear=.12;
+// The blade crosses the air at up to this speed, m/s, and turns its face
+// at this rate, 1/s.
+const swing=8,twist=14;
+// A stern rudder holds the blade upright near the stern, its face across
+// the hull and turned toward the bow by `angle`, rad, plus `range` per unit
+// of Up or Down. Turned forward it pries the stern away from the blade.
+const rudder={x:.62,y:-.22,z:-1,angle:.35,range:.45};
+// Rest across the deck, with the shaft centred on the pivot.
+const rest={x:.92,y:.3,z:.15};
 // The camera keeps clear of every boulder that stands above the water.
 const obstacles=rocks.filter(r=>r.y+r.ry>level(r.z)-.12).map(r=>{
   const s=Math.sin(r.rot),c=Math.cos(r.rot);
@@ -93,7 +116,9 @@ export function createGame(ctx,input) {
   // The current under each strip and the surface gradient the hull last rode.
   const water=waterState();
   // The blade face as last animated, with its velocity over the frame.
-  const stroke={x:0,z:0,vx:0,vz:0,nx:0,nz:1,wet:0};
+  const stroke={x:0,z:0,vx:0,vy:0,vz:0,nx:0,ny:0,nz:1,wet:0};
+  // The face's last place in the heading frame, m.
+  const track={x:0,y:0,z:0};
   // The hardest contact of the last frame.
   const contact=contactState();
   // After a hard hit the paddler flies, then floats: position of the
@@ -103,7 +128,13 @@ export function createGame(ctx,input) {
   // Run time, the outcome {outcome:'lake'|'swim',time} once decided, and
   // the last water entry of the swimmer.
   let clock,result,splash,ejected;
-  let speed,phase,pace,feather,impact;
+  let speed,impact;
+  // The blade target in the heading frame, read by paddler.animate: x to
+  // port, z forward, y above the water, m, and the unit face normal. Mode
+  // is rest, approach, drive, rudder or brace. `next` is the stroke the
+  // input asked for, `last` the side of the latest stroke.
+  const plan={side:-1,x:0,y:0,z:0,nx:0,ny:0,nz:1};
+  let mode,kind,progress,next,last;
   let heave,heading,camHeight,bank;
   // Bring the buoyancy springs in a little less than their low-frequency lag
   // ahead. Frequencies are in rad/s, decay rates in 1/s.
@@ -117,7 +148,7 @@ export function createGame(ctx,input) {
   const e=1.2,keel=[e,.93,.46].map(x=>Math.sqrt(1-(x/1.38)**2)*x);
   keel.push(2*[e,.93,.46].reduce((sum,x,i)=>sum+keel[i]*x,0));
   const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
-  const api={group,boat,get phase(){return phase||0},
+  const api={group,boat,
     get speed(){return speed||0},throttle:0,
     // The largest contact impulse in the last frame, N s.
     get impact(){return impact||0},
@@ -154,7 +185,9 @@ export function createGame(ctx,input) {
     Object.assign(body,{x,z:origin,vx:sample.vx,vz:sample.vz,turn:0,
       yaw:Math.atan((center(origin+3)-center(origin-3))/6)});
     water.gx=water.gz=0;
-    phase=pace=impact=0;feather=1;
+    impact=0;
+    Object.assign(plan,{side:-1,x:-rest.x,y:rest.y,z:rest.z,nx:0,ny:0,nz:1});
+    mode='rest';next=null;last=1;
     heave=bank=azimuth=elevation=viewAzimuth=viewElevation=hold=0;
     releaseAge=null;
     radius=zoomFactor=1;
@@ -231,18 +264,76 @@ export function createGame(ctx,input) {
     if(!result&&swim.since>watchSwim)result={outcome:'swim',time:clock};
   }
 
-  // One cycle is a right stroke (phase 0 to π) then a left stroke. A side
-  // without input swings its blade through the air at a faster rate.
-  // Negative input plays the stroke backwards, which back-paddles.
-  const strokeRate=5.2;
-  function cadence(dt){
-    const {left,right}=input.strokes();
-    const direction=Math.sign(left+right);
-    const half=((phase%(2*Math.PI))+2*Math.PI)%(2*Math.PI);
-    const pulling=half<Math.PI?right:left;
-    feather=damp(feather,pulling&&direction?0:1,25,dt);
-    pace=direction*strokeRate*(pulling?1:1.8);
-    phase+=dt*pace;
+  // Move the blade toward a target at up to `swing`, over the water while
+  // it is far. A blade on the wrong side lifts clear first, then the far
+  // blade, already high on the other side, takes over. True on arrival.
+  function aim(dt,side,x,y,z,nx,ny,nz){
+    if(side!==plan.side){
+      if(plan.y>.05){
+        const {other}=kayak.blade,sy=Math.sin(body.yaw),cy=Math.cos(body.yaw);
+        const dx=other.x-body.x,dz=other.z-body.z;
+        Object.assign(plan,{side,x:dx*cy-dz*sy,z:dx*sy+dz*cy,y:other.y-surface(other.x,other.z,0)});
+      }else{
+        side=plan.side;x=plan.x;y=.2;z=plan.z;
+      }
+    }
+    y+=.3*smooth(.15,.6,Math.hypot(x-plan.x,z-plan.z));
+    const dx=x-plan.x,dy=y-plan.y,dz=z-plan.z,d=Math.hypot(dx,dy,dz);
+    const f=d>swing*dt?swing*dt/d:1;
+    plan.x+=f*dx;plan.y+=f*dy;plan.z+=f*dz;
+    turnFace(nx,ny,nz,1-Math.exp(-twist*dt));
+    return d<.03;
+  }
+  // Turn the face toward a normal by a fraction f. Either side of the
+  // face will do.
+  function turnFace(nx,ny,nz,f){
+    const flip=nx*plan.nx+ny*plan.ny+nz*plan.nz<0?-1:1;
+    plan.nx+=(flip*nx-plan.nx)*f;plan.ny+=(flip*ny-plan.ny)*f;plan.nz+=(flip*nz-plan.nz)*f;
+    const n=Math.hypot(plan.nx,plan.ny,plan.nz);
+    plan.nx/=n;plan.ny/=n;plan.nz/=n;
+  }
+  // The blade on its stroke path at progress u in [0,1]: it eases in and
+  // out of the drive, plunges after the catch and lifts before the exit,
+  // with the face square to its path. Returns the catch point at u = 0.
+  function path(u,side){
+    const k=strokes[kind],e=u-.7*Math.sin(2*Math.PI*u)/(2*Math.PI);
+    const z=k.from+(k.to-k.from)*e,rise=k.out[1]-k.out[0];
+    const x=side*(k.out[0]+rise*Math.sin(Math.PI*e)),dx=side*rise*Math.PI*Math.cos(Math.PI*e),dz=k.to-k.from;
+    const depth=smooth(0,.15,u)*(1-smooth(.82,1,u)),n=Math.hypot(dx,dz);
+    return {x,y:clear-(clear+pull)*depth,z,nx:dx/n,nz:dz/n};
+  }
+  // Read the controls and set the blade target for this frame. A tap
+  // queues one stroke and a held key repeats it. A rudder or a brace takes
+  // the blade at once.
+  function steer(dt){
+    const c=input.controls();
+    const {left,right}=c.stroke,turn=left!==right?(left?1:-1):0;
+    const alternate=-(mode==='drive'||mode==='approach'?plan.side:last);
+    const want=c.back?{kind:turn?'reverse':'back',side:turn||alternate}:
+      turn?{kind:'sweep',side:turn}:c.cruise||left?{kind:'forward',side:alternate}:null;
+    if(want)next=want;
+    if(c.rudder.left!==c.rudder.right){
+      mode='rudder';next=null;
+      const side=c.rudder.left?1:-1,a=rudder.angle+rudder.range*clamp(c.angle,-1,1);
+      aim(dt,side,side*rudder.x,rudder.y,rudder.z,side*Math.cos(a),0,Math.sin(a));
+      return;
+    }
+    if(mode==='rudder')mode='rest';
+    if(mode==='drive'){
+      progress+=dt/strokes[kind].time;
+      if(progress<1){
+        const p=path(progress,plan.side);
+        Object.assign(plan,{x:p.x,y:p.y,z:p.z});
+        turnFace(p.nx,0,p.nz,1);
+        return;
+      }
+      mode='rest';
+    }
+    if(mode==='rest'&&next){mode='approach';({kind,side:last}=next);next=null;}
+    if(mode==='approach'){
+      const p=path(0,last);
+      if(aim(dt,last,p.x,p.y,p.z,p.nx,0,p.nz)&&plan.side===last){mode='drive';progress=0;}
+    }else aim(dt,plan.side,plan.side*rest.x,rest.y,rest.z,0,0,1);
   }
 
   // A third-person view from behind and above, looking down the course.
@@ -315,7 +406,7 @@ export function createGame(ctx,input) {
     if(!dt&&api.elapsed>0)return;
     const oldX=body.x, oldZ=body.z;
     if(dt)paddle(dt);
-    if(!ejected)cadence(dt);
+    if(!ejected)steer(dt);
     const {x,z,turn}=body;
     // Use the velocity over ground to anticipate the next part of the wave,
     // compensating for a short buoyancy lag. Surface time starts at the
@@ -354,7 +445,7 @@ export function createGame(ctx,input) {
     const lift=mean-stage(pz)+.39*clamp(high-mean-.011,0,.156);
     heave=ride.heave(heave,lift,dt);
     const waveRoll=.61*Math.atan(across);
-    const roll=clamp(waveRoll-.14*clamp(turn,-1,1)+.017*Math.sin(phase),-.23,.23);
+    const roll=clamp(waveRoll-.14*clamp(turn,-1,1),-.23,.23);
     // The bow buries where the crest stands above its waterline, which
     // sits 1.6 cm above the hull origin. ½ρC_d·B with B ≈ 0.45 m of bow
     // beam and C_d ≈ 1 gives 225 N/(m/s)² per metre buried.
@@ -366,11 +457,15 @@ export function createGame(ctx,input) {
     boat.position.set(x,datum+heave-.016,z);
     if(ejected)swimmer(dt);
     else{
-      kayak.animate(phase,feather,surface,dt);
-      const {face,normal,wet}=kayak.blade;
-      stroke.vx=dt?(face.x-stroke.x)/dt:0;
-      stroke.vz=dt?(face.z-stroke.z)/dt:0;
-      Object.assign(stroke,{x:face.x,z:face.z,nx:normal.x,nz:normal.z,wet});
+      kayak.animate(plan,surface,dt);
+      // The face's velocity relative to the hull, from its track in the
+      // heading frame, turned back to world axes. stepHull adds the hull's.
+      const {face,normal,wet,y}=kayak.blade,sy=Math.sin(body.yaw),cy=Math.cos(body.yaw);
+      const dx=face.x-x,dz=face.z-z,hx=dx*cy-dz*sy,hz=dx*sy+dz*cy,hy=face.y-y;
+      const ux=dt?(hx-track.x)/dt:0,uy=dt?(hy-track.y)/dt:0,uz=dt?(hz-track.z)/dt:0;
+      Object.assign(track,{x:hx,y:hy,z:hz});
+      Object.assign(stroke,{x:face.x,z:face.z,vx:ux*cy+uz*sy,vy:uy,vz:uz*cy-ux*sy,
+        nx:normal.x,ny:normal.y,nz:normal.z,wet});
     }
     // The fine wake already carries the near-field pressure. Feed only
     // the longer waves to the hydraulic grid, at its own 32 Hz cadence.
@@ -391,7 +486,7 @@ export function createGame(ctx,input) {
         const lag=fine?Math.max(0,api.elapsed+dt-tick/hz):0;
         const f=lag/dt,yaw=body.yaw-turn*lag;
         const sx=Math.sin(yaw),sz=Math.cos(yaw);
-        const edge=.29*Math.sin(phase-pace*lag);
+        const edge=-.29*clamp(plan.x/.6,-1,1);
         sim.disturb(x+(oldX-x)*f-trail*sx+edge*sz,z+(oldZ-z)*f-trail*sz-edge*sx,strength,footprint);
       }
     }

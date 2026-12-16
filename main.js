@@ -2,24 +2,33 @@ import {createSierra} from './engine/sierra.js'
 
 const canvas=document.querySelector('canvas')
 const status=document.querySelector('output')
-const keys=new Set()
+const keys=new Set(),taps=new Set()
 let restart
-const held=(a,b)=>keys.has(a)||keys.has(b)
-// A and D pull on the left and right blade. W paddles both sides and S
-// back-paddles, on one side when combined with A or D.
+// A tap shorter than one frame still counts once.
+const held=code=>keys.has(code)||taps.has(code)
+const axis=(minus,plus)=>held(plus)-held(minus)
+// A and D stroke on one side, W cruises on alternate sides and S strokes
+// backward, as a reverse sweep with A or D. Q and E hold a stern rudder,
+// Up and Down set its angle. Left and Right edge the hull, Space braces.
 const input={
   index:3,
-  strokes(){
-    const left=held('KeyA','ArrowLeft'),right=held('KeyD','ArrowRight')
-    const both=held('KeyW','ArrowUp'),back=held('KeyS','ArrowDown')
-    const direction=back?-1:1,either=both||back
-    return {
-      left:left||either&&!right?direction:0,
-      right:right||either&&!left?direction:0
+  controls(){
+    const c={
+      stroke:{left:held('KeyA'),right:held('KeyD')},
+      cruise:held('KeyW'),back:held('KeyS'),
+      rudder:{left:held('KeyQ'),right:held('KeyE')},
+      angle:axis('ArrowDown','ArrowUp'),lean:axis('ArrowLeft','ArrowRight'),
+      brace:held('Space')
     }
+    taps.clear()
+    return c
   }
 }
-addEventListener('keydown',e=>keys.add(e.code))
+const playing=new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'])
+addEventListener('keydown',e=>{
+  keys.add(e.code);taps.add(e.code)
+  if(playing.has(e.code))e.preventDefault()
+})
 // R puts the boat back at the head of the run.
 addEventListener('keydown',e=>{if(e.code==='KeyR'&&!e.repeat)restart?.()})
 addEventListener('keyup',e=>keys.delete(e.code))

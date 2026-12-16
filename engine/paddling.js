@@ -31,15 +31,17 @@ export const strips=[[.7,.25],[-.15,.45],[-.8,.3]]
 const outline=[[1.16,.15],[.6,.29],[0,.34],[-.6,.29],[-1.16,.15]]
 // ½ ρ C_d A for a 900 cm² flat blade moving face-on, N/(m/s)².
 const bladeDrag=.5*1000*1.2*.09
+// A paddler pulls or pushes a blade with about this force, N.
+export const strength=300
 const resist=([linear,quadratic],v)=>v*(linear+quadratic*Math.abs(v))
 
 // Advance `body` {x,z,vx,vz,yaw,turn} by dt seconds. `water.flow[i]` {vx,vz}
 // is the current under strip i and `water.bed[i]` {load,bx,bz} the bed
 // under it (see sampleFlow). `water.plow` is the bow's wave resistance. `water.gx,gz` is the gradient of the water
-// surface under the hull. `blade` {x,z,vx,vz,wet} is the blade face in world
-// space with the horizontal part {nx,nz} of its unit face normal. Its
-// velocity includes the hull's motion, so a blade that moves slower than
-// the boat brakes it.
+// surface under the hull. `blade` {x,z,wet} is the wet blade face in world
+// space with its unit face normal {nx,ny,nz} and its velocity {vx,vy,vz}
+// relative to the hull, in world axes. The hull's own motion is added
+// here, so a blade that moves back slower than the boat brakes it.
 export function stepHull(body,dt,water,blade){
   const s=Math.sin(body.yaw),c=Math.cos(body.yaw)
   let wx=0,wz=0
@@ -84,15 +86,22 @@ export function stepHull(body,dt,water,blade){
   fu+=gx*s+gz*c
   fv+=gx*c-gz*s
   if(blade.wet>0){
-    // A flat plate resists only the velocity across its face. Edgewise
-    // slicing during the catch and exit adds almost no force.
-    const {vx,vz}=water.flow[1]
-    const across=(blade.vx-vx)*blade.nx+(blade.vz-vz)*blade.nz
-    const k=-bladeDrag*blade.wet*across*Math.abs(across)
+    // A flat plate carries a normal force close to ½ρC_d·A·|u|² sin α at
+    // an angle of attack α, so take the velocity across the face times the
+    // whole speed. A blade slicing edgewise adds almost no force, and a
+    // rudder held at a small angle still bites.
+    const rx=blade.x-body.x,rz=blade.z-body.z,along=rx*s+rz*c
+    let near=0
+    for(let i=1;i<strips.length;i++)if(Math.abs(strips[i][0]-along)<Math.abs(strips[near][0]-along))near=i
+    const {vx,vz}=water.flow[near]
+    const ux=blade.vx+body.vx+body.turn*rz-vx,uz=blade.vz+body.vz-body.turn*rx-vz
+    const uy=blade.vy
+    const across=ux*blade.nx+uy*blade.ny+uz*blade.nz
+    const k=clamp(-bladeDrag*blade.wet*across*Math.hypot(ux,uy,uz),-strength,strength)
     const fx=k*blade.nx,fz=k*blade.nz
     fu+=fx*s+fz*c
     fv+=fx*c-fz*s
-    torque+=(blade.z-body.z)*fx-(blade.x-body.x)*fz
+    torque+=rz*fx-rx*fz
   }
   const au=fu/hull.surgeMass,av=fv/hull.swayMass
   body.vx+=dt*(au*s+av*c)
