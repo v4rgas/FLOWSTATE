@@ -1,6 +1,8 @@
-// The longitudinal coordinate is world z (metres downstream). The bed, rendering
-// meshes and hydrodynamics use this same mapped channel, including the lip.
-export const ZMIN = -200, ZMAX = 260, FALL = -36, DROP = 12, LIP = -38, TOE = -34;
+// The river course. World z is metres downstream, x metres across, y up.
+// `course(seed)` is the single owner of the channel: centre line, half
+// width, water level, rapids intensity, bed and boulders, and the planned
+// line that keeps every seed runnable. It has no THREE dependency, and every
+// query takes z or a z range, so a streaming world can ask for any window.
 export const clamp = (x, lo, hi) => Math.max(lo, Math.min(x,hi));
 export function smooth(a,b,x) {
   const t = clamp((x-a)/(b-a),0,1);
@@ -15,6 +17,16 @@ export function rand(seed) {
     return ((v ^ (v>>>14))>>>0) / 4294967296;
   };
 }
+// A 32-bit hash of a seed and small integers, for per-section streams that
+// do not depend on the order of queries.
+export function hash(...n) {
+  let h = 0x811c9dc5;
+  for (const v of n) {
+    h = Math.imul(h ^ (v|0), 0x01000193);
+    h ^= h>>>15; h = Math.imul(h, 0x2c1b3c6d); h ^= h>>>12;
+  }
+  return h>>>0;
+}
 const rng = rand(35881);
 const values = Float32Array.from({length:65536},()=>rng()*2-1);
 export function noise(x,z) {
@@ -23,136 +35,329 @@ export function noise(x,z) {
   const a=i&255, b=(i+1)&255, c=(j&255)<<8, d=((j+1)&255)<<8;
   return (values[a+c]*(1-x)+values[b+c]*x)*(1-z) + (values[a+d]*(1-x)+values[b+d]*x)*z;
 }
-const {sin,cos,abs,exp} = Math;
+const {sin,cos,abs,exp,min,max} = Math;
 const bell = t => exp(-t*t);
-export function center(z) {
-  return 5.4*sin((z+4)*.069) + 2.2*sin(z*.108+.2) + (1-smooth(-152,-40,z)+smooth(66,124,z))*17*sin(z*.042);
-}
-export function width(z) {
-  const w=11.6+1.45*sin(z*.103-1.78)+1.21*cos(z*.17)+1.08*noise(7,z*.156)+.53*noise(42,z*.33);
-  const neck=(1-smooth(-51,LIP,z))+smooth(LIP,TOE+.7,z);
-  return 7.6 + (w-7.6)*neck + 3.4*bell((z+22)/11) - 1.6*rapids(z) + 67*smooth(158,231,z);
-}
-export function rapids(z) {
-  return smooth(18,40,z)*(1-smooth(72,93,z)) + .62*smooth(-149,-122,z)*(1-smooth(-92,-65,z))+.48*bell((z-116)/8);
-}
-export function level(z) {
-  // Fade out the channel gradient over the last 18 m of the delta.
-  const q=clamp(z-148,0,18);
-  return -.006*(Math.min(z,166)-q*q/36) + DROP*(1-smooth(LIP,TOE,z)) - 4.5*smooth(21,87,z) + 2.5*(1-smooth(-150,-74,z))-.74*smooth(106,125,z);
-}
-// A submerged ridge of glacial till crosses the old valley floor. Its two
-// lobes carry sand and loose granite. The groove between them stays deeper.
-// This relief belongs to the lake bed, including in the wave and flow solvers.
-export function moraine(x,z) {
-  if(z<207||z>256||x< -41||x>32)return 0;
-  const l=x+5, bend=z-232.6+.24*l+.006*l*l;
-  const roll=noise(x*.088+31,z*.113+78);
-  const a=bend+.87*roll;
-  const main=1-smooth(.21,1,((l+1.7)*.034)**2+(a*.075)**2+.115*roll);
-  const spur=1-smooth(.20,1,((l-11.5)*.064)**2+((a-7.75)*.132)**2+.061*roll);
-  const channel=.34*bell((l-5-.43*a)*.28)*smooth(-2,6,a);
-  return (1-channel)*Math.max(main,.99*spur);
-}
-// The gravel at the mouth is laid down in two tapering bars. Give them
-// asymmetric, scalloped drop-offs into the much deeper former river channel.
-// Use the same relief for hydraulics, substrate painting and boat sampling.
-function inlet(x,z,bank,cut,n,d) {
-  const curl=noise(.121*x,.084*z)*1.62+.31*n+.14*d;
-  const along=z-167;
-  const axis=8.3+2.28*sin(.178*along)-.063*along+curl;
-  const b=x-axis;
-  const positive=b>0;
-  const right=3.26+.025*along+1.6*sin(.311*along-.6);
-  const left=5.71+.11*along+2.22*sin(.211*along+1.83);
-  const shoulder=positive?right:left;
-  const s=positive?smooth(158,166,z)*(1-smooth(182,202+.48*b,z)):
-                   smooth(162,171,z)*(1-smooth(185,201-.28*b,z));
-  const gravel=smooth(shoulder-1.3,shoulder+3.97,abs(b));
-  const shelf=Math.max(.19,.39+smooth(3,18,-bank)*.275+.128*n+.069*d+.058*curl);
-  const bars=Math.max(gravel*s,.72*(1-smooth(1,10+1.6*curl,-bank)));
-  const lobe=bell((z-199+.25*x)*.104)*bell((x-19)*.12);
-  const bowl=1.22*bell((b+1)*.16)*bell((z-179)*.071);
-  const basin=1.54*smooth(183,221,z)*(1-smooth(238,274,z));
-  const floor0=cut+basin+bowl;
-  const cap=.908+.147*n+.062*d+.105*curl;
-  const floor=floor0+(Math.max(.665,cap)-floor0)*moraine(x,z);
-  return cut+smooth(153,162,z)*((floor-cut)+(shelf-floor)*Math.max(bars,.96*lobe));
-}
-export function ground(x,z) {
-  const dx=x-center(z), w=width(z), edge=abs(dx)-w;
-  const h=level(z), r=rapids(z), n=noise(x*.15,z*.15), d=noise(x*.51,z*.51);
-  if(edge<0) {
-    // The thalweg swings towards the outside of bends. A deep scour pool
-    // lies below the falls, with shoals in the riffles and beside the banks.
-    const u=dx/w, thalweg=.38*sin(z*.072);
-    const core=.88+.94*bell((u-thalweg)*1.55)+1.38*bell((z+29)*.12)+1.5*smooth(157,239,z);
-    const shelf=smooth(0,1,-edge);
-    const cut=(core*(1-.49*r)+(.28+.12*r)*n+.15*d+.07*noise(x*1.2,z*1.2))*(1-.57*bell((z+39)*.36));
-    const recess=3.6*smooth(LIP-.35,FALL-.5,z)*(1-smooth(FALL,TOE+1.6,z));
-    const relief=z>153?inlet(x,z,edge,cut,n,d):cut;
-    const bar=smooth(0,5,-edge)*(1-smooth(3,9,-edge))
-       *bell((z+2.4)*.115)*smooth(-2,2,dx);
-    return h - Math.max(.02,relief*(1-.53*bar))*(1-Math.exp(edge*.41)) - .09*shelf - recess;
-  }
-  const broad=noise(x*.035,z*.034);
-  const bank=(.24+.13*broad)*edge+.45*n+.21*d+.09*noise(x*1.33,z*1.33);
-  const steep=smooth(12,55,edge)*edge*(.22+.21*broad);
-  return h + (.09+Math.max(.015,bank)+steep)*smooth(0,.83,edge)
-      + smooth(0,15,edge)*bell((z+38)*.079)*(4.6+3.5*n);
-}
-export function depth(x,z) { return Math.max(0,level(z)-ground(x,z)); }
+// Smoothstep on [0,1] and its integral P(u) = ∫0^u S.
+const S = u => u<=0?0:u>=1?1:u*u*(3-2*u);
+const P = u => u<=0?0:u>=1?u-.5:u*u*u-u*u*u*u/2;
 
-export const rocks=[];
-const pick=rand(105922);
-function boulder(u,z,rx,ry,rz,top,angle=pick()*Math.PI) {
-  const x=center(z)+width(z)*u;
-  const y=(abs(u)>.98?ground(x,z):level(z))+top-ry;
-  rocks.push({x,y,z,rx,ry,rz,rot:angle});
-}
-for (const side of [-1,1]) {
-  // Stacked shoulders of the granite sill.
-  for(let i=0;i<18;i++) {
-    const z=LIP-5+pick()*13;
-    const u=side*(1.03+pick()*.58);
-    const size=1.7+pick()*3.9;
-    boulder(u,z,size*.86,size*1.32,size*1.05,size*(.56+pick()*.77));
+// Section types. len: length range, m. w: half width, m. depth: bed scale
+// (1 is a riffle about 0.9 m deep at the thalweg). g: surface gradient,
+// m/m. r: rapids intensity, 0-1, which drives roughness and standing
+// waves. rocks: mid-channel boulders per metre of river. bend: change in
+// the centre line's dx/dz across the section.
+const TYPES = {
+  pool:    {len:[34,58], w:[12,14.5], depth:1.55, g:[.002,.006], r:[0,.05],  rocks:.04, bend:.25},
+  train:   {len:[46,80], w:[8.6,10.4], depth:.95, g:[.030,.048], r:[.85,1],  rocks:.12, bend:.3},
+  garden:  {len:[44,84], w:[10,12.4], depth:.88, g:[.034,.058], r:[.5,.72],  rocks:.55, bend:.3},
+  ledge:   {len:[34,48], w:[9,11],    depth:1.05, g:[.010,.018], r:[.35,.5], rocks:.18, bend:.2},
+  bend:    {len:[48,76], w:[10,12.4], depth:1.15, g:[.010,.020], r:[.15,.35],rocks:.12, bend:.95},
+  narrows: {len:[32,50], w:[5.4,6.8], depth:1.75, g:[.020,.032], r:[.6,.8],  rocks:.10, bend:.2},
+};
+export const sectionTypes = Object.keys(TYPES);
+// Markov transitions from each type at difficulty 0 and 1. Hard sections
+// (garden, ledge, narrows) become likelier as the run goes on, and a pool
+// or a bend usually follows one so the paddler can recover.
+const EASY = {
+  pool:    {train:.4, bend:.3, garden:.15, ledge:.1, narrows:.05},
+  train:   {pool:.3, bend:.35, garden:.15, ledge:.1, narrows:.1},
+  garden:  {pool:.4, bend:.3, train:.2, ledge:.1},
+  ledge:   {pool:.5, bend:.25, train:.25},
+  bend:    {train:.35, pool:.25, garden:.2, ledge:.1, narrows:.1},
+  narrows: {pool:.55, bend:.25, train:.2},
+};
+const HARD = {
+  pool:    {train:.2, garden:.3, ledge:.25, narrows:.15, bend:.1},
+  train:   {garden:.35, ledge:.25, narrows:.2, bend:.1, pool:.1},
+  garden:  {ledge:.3, train:.25, narrows:.2, bend:.1, pool:.15},
+  ledge:   {garden:.35, train:.25, pool:.2, narrows:.2},
+  bend:    {garden:.35, ledge:.25, narrows:.2, train:.2},
+  narrows: {garden:.35, ledge:.25, pool:.25, bend:.15},
+};
+// Section transitions blend over this length, m.
+const BLEND = 16;
+// The planned line moves across the channel at most this much per metre
+// downstream, relative to the channel axis (the current's direction).
+export const lineSlope = .25;
+// The run gets harder with distance: d(z) = 1 - e^(-z/1500).
+export const difficulty = z => 1-exp(-max(0,z)/1500);
+// Half width of the rock-free corridor around the planned line, m. The
+// hull is 0.68 m in beam and 2.76 m long.
+export const corridor = z => 2-1.1*difficulty(z);
+
+export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
+  seed |= 0;
+  const zmax = finish+tail;
+  const sections = [];
+  const between = (r,[a,b]) => a+(b-a)*r();
+  // Phase of the meander and bank wobble, so seeds look different.
+  const phase = rand(hash(seed,0,9))()*6.283;
+  function pick(r,type,d) {
+    const easy=EASY[type], hard=HARD[type], keys=new Set([...Object.keys(easy),...Object.keys(hard)]);
+    let total=0;
+    const weights=[...keys].map(k=>{const w=(easy[k]??0)*(1-d)+(hard[k]??0)*d;total+=w;return [k,w];});
+    let u=r()*total;
+    for (const [k,w] of weights) if ((u-=w)<=0) return k;
+    return weights[weights.length-1][0];
   }
-  // Shoreline outcrops, with a scatter of stones around their bases.
-  for(let i=0;i<81;i++) {
-    const z=ZMIN+pick()*(ZMAX-ZMIN);
-    if(z>-43 && z<-31)continue;
-    const u=side*(.82+pick()*.58);
-    const size=.4+2.7*pick()**1.6;
-    boulder(u,z,size,size*(.54+pick()*.52),size*.89,size*(.38+pick()*.61));
-    for(let j=0;j<5;j++) {
-      const s=size*(.09+pick()*.36);
-      boulder(u+side*(pick()-.5)*.34,z+(pick()-.5)*size*3,s*1.2,s*.86,s,s*(.19+pick()*.68));
+  // Section 0 is the calm start pool, long enough to hold the whole tail
+  // behind the boat. Each next section depends only on the seed, its index
+  // and the previous section, so the chain extends forward on demand.
+  function make(i) {
+    const prev = sections[i-1];
+    const r = rand(hash(seed,i,1));
+    const z0 = prev ? prev.z1 : -200;
+    const d = difficulty(z0);
+    const type = prev ? pick(r,prev.type,d) : 'pool';
+    const t = TYPES[type];
+    const len = prev ? between(r,t.len) : 200+between(r,[30,42]);
+    // Harder reaches are steeper and rockier.
+    const s = {i, type, z0, z1:z0+len, d, level0: prev ? undefined : 0,
+      w: between(r,t.w), depth: t.depth*(.92+.16*r()),
+      g: between(r,t.g)*(1+.6*d), r: between(r,t.r),
+      density: t.rocks*(1+1.6*d), knots: null, rocks: null};
+    // dx/dz of the centre line at z0 is the previous section's end value.
+    // Keep it bounded, and pull the river back toward x = 0 so it does
+    // not wander off over a long run.
+    const sigma0 = prev ? prev.sigma1 : 0;
+    const x0 = prev ? prev.x0+(prev.z1-prev.z0)*(prev.sigma0+(prev.sigma1-prev.sigma0)/2) : 0;
+    const pull = -clamp(x0/220,-.5,.5);
+    let turn = (r()*2-1)*t.bend;
+    if (type==='bend') turn = Math.sign(pull-sigma0||1)*(.55+.4*r())*t.bend;
+    s.sigma0 = sigma0;
+    s.sigma1 = prev ? clamp(sigma0+turn+.25*pull,-.5,.5) : 0;
+    s.x0 = x0;
+    if (type==='ledge') {
+      // A single drop of up to 1.2 m over about 3 m, past mid-section.
+      s.ledge = {z:z0+len*(.45+.15*r()), h:min(1.2,.45+.75*r()*(.6+.4*d)), run:2.6+.8*r()};
     }
+    sections.push(s);
+    return s;
   }
-}
-for (let i=0;i<176;i++) {
-  const z=-174+pick()*329;
-  if((z>-47&&z<26) || pick()>.21+.88*rapids(z)) continue;
-  const s=(.28+pick()**2*1.4)*(.8+.25*rapids(z));
-  const u=(pick()*2-1)*.9;
-  boulder(u,z,s,s*.9,s*1.22,s*(pick()*.88-.12));
-  if(pick()>.42)boulder(u+pick()*.19,z+s*1.16,s*.54,s*.55,s*.59,s*.28);
-}
-// Composed clusters to break the curtain and frame the pool.
-[
-  [-.55,-38.4,1.42,1.22,1.7,.82],[.36,-39,1.05,1.2,1.3,.29],
-  [.68,-32.7,2.85,2.7,1.85,2.45],[-.16,-31.3,1.52,1.45,1.15,.50],
-  [-.78,-20.8,2.44,1.92,2.7,1.16],[-.59,-19.9,1.21,.87,1.22,.66],
-  [.74,-13.7,1.62,1.63,2.11,1.51],[.59,-12.6,.85,1.22,1.22,.46],
-  [-.20,-8.1,.76,.81,1.34,.32],[-.06,-7.4,.42,.63,.57,.13],
-  [-.54,-2.7,1.51,1.19,1.54,.86],[-.39,-1.76,.68,.74,.7,.39],
-  [.77,2.4,1.48,1.26,1.81,1.02],[.61,3.12,.78,.95,.99,.38],
-  [.21,7.45,.94,1.45,1.2,.44],[.37,7.92,.49,.72,.53,.21],
-  [-.7,11,2.2,1.76,1.62,1.29],[-.5,11.9,.82,.93,1.32,.51],
-  [.54,15.8,1.2,1.5,1.63,.79],[-.16,21,1.06,1.2,1.6,.44]
-].forEach(b=>boulder(...b));
+  function ensure(z) {
+    if (!sections.length) make(0);
+    while (sections[sections.length-1].z1 <= z) make(sections.length);
+  }
+  // Index of the section that holds z.
+  function index(z) {
+    ensure(z);
+    let lo=0, hi=sections.length-1;
+    while (lo<hi) {
+      const m=(lo+hi+1)>>1;
+      if (sections[m].z0<=z) lo=m; else hi=m-1;
+    }
+    return lo;
+  }
+  const at = z => sections[index(z)];
+  // Blend a per-section value across both boundaries of section i.
+  function blend(i,z,key) {
+    const s=sections[i], a=sections[max(0,i-1)][key], b=s[key];
+    ensure(s.z1+1);
+    const c=sections[i+1][key];
+    return a+(b-a)*S((z-s.z0)/BLEND+.5)+(c-b)*S((z-s.z1)/BLEND+.5);
+  }
+  // Level at the start of each section, filled in order.
+  function levelStart(i) {
+    let k=i;
+    while (sections[k].level0===undefined) k--;
+    for (k++;k<=i;k++) sections[k].level0=levelIn(k-1,sections[k].z0);
+    return sections[i].level0;
+  }
+  // The water surface: minus the integral of the blended gradient, plus
+  // the ledge steps.
+  function levelIn(i,z) {
+    const s=sections[i], a=sections[max(0,i-1)].g;
+    ensure(s.z1+1);
+    const c=sections[i+1].g, b=s.g;
+    const top=levelStart(i);
+    let drop=a*(z-s.z0)
+      +(b-a)*BLEND*(P((z-s.z0)/BLEND+.5)-3/32)
+      +(c-b)*BLEND*(P((z-s.z1)/BLEND+.5)-P((s.z0-s.z1)/BLEND+.5));
+    if (s.ledge) drop += s.ledge.h*S((z-s.ledge.z)/s.ledge.run+.5);
+    return top-drop;
+  }
+  function level(z) { return levelIn(index(z),z); }
+  // Centre line: dx/dz eases from sigma0 to sigma1 with a smoothstep, so
+  // x is its exact integral, plus a small meander.
+  function center(z) {
+    const s=at(z), L=s.z1-s.z0, t=clamp((z-s.z0)/L,0,1);
+    return s.x0+L*(s.sigma0*t+(s.sigma1-s.sigma0)*(t*t*t-t*t*t*t/2))
+      +1.1*sin(z*.069+phase)+.55*sin(z*.108+.2);
+  }
+  // d²x/dz² of the centre line, 1/m. Positive bends toward +x.
+  function curvature(z) {
+    const s=at(z), L=s.z1-s.z0, t=clamp((z-s.z0)/L,0,1);
+    return (s.sigma1-s.sigma0)*6*t*(1-t)/L-1.1*.069*.069*sin(z*.069+phase)-.55*.108*.108*sin(z*.108+.2);
+  }
+  function rapids(z) {
+    const i=index(z), s=sections[i];
+    let r=blend(i,z,'r');
+    // White water below a ledge, and its run-in.
+    for (const k of [i-1,i,i+1]) {
+      const l=sections[k]?.ledge;
+      if (l) r=max(r,.95*bell((z-l.z-2.5)/5.5));
+    }
+    return clamp(r,0,1);
+  }
+  function width(z) {
+    const i=index(z), w=blend(i,z,'w');
+    // Bank wobble, scaled with the reach.
+    return w+(w/11.6)*(1.1*sin(z*.103+phase)+.9*cos(z*.17)+1.0*noise(7,z*.156)+.5*noise(42,z*.33));
+  }
+  function bedScale(z) {
+    const i=index(z);
+    let k=blend(i,z,'depth');
+    // A scour pool below each ledge.
+    for (const j of [i-1,i,i+1]) {
+      const l=sections[j]?.ledge;
+      if (l) k+=.9*bell((z-l.z-5)/4.5);
+    }
+    return k;
+  }
+  function ground(x,z) {
+    const dx=x-center(z), w=width(z), edge=abs(dx)-w;
+    const h=level(z), r=rapids(z), n=noise(x*.15,z*.15), d=noise(x*.51,z*.51);
+    if (edge<0) {
+      // The thalweg swings to the outside of bends. Riffles are shallow
+      // and rough, pools deep and smooth.
+      const u=dx/w, thalweg=clamp(-18*curvature(z),-.45,.45)+.12*sin(z*.072);
+      const core=(.88+.94*bell((u-thalweg)*1.55))*bedScale(z);
+      const shelf=smooth(0,1,-edge);
+      const cut=core*(1-.49*r)+(.28+.12*r)*n+.15*d+.07*noise(x*1.2,z*1.2);
+      return h-max(.02,cut)*(1-exp(edge*.41))-.09*shelf;
+    }
+    const broad=noise(x*.035,z*.034);
+    // Narrows run between steeper granite walls.
+    const gorge=1+1.4*smooth(9,6,w);
+    const bank=(.24+.13*broad)*edge*gorge+.45*n+.21*d+.09*noise(x*1.33,z*1.33);
+    const steep=smooth(12,55,edge)*edge*(.22+.21*broad);
+    return h+(.09+max(.015,bank)+steep)*smooth(0,.83,edge);
+  }
+  const depth = (x,z) => max(0,level(z)-ground(x,z));
 
-// Distant granite outcrops beyond the navigable part of the lake.
-// Each record is x, z, cross-shore radius, along-shore radius and pine height.
-export const islets=[[24,267,11.3,6.3,14],[12,264,3.8,2.4,4],[-39,266,15.6,6.8,17],[51,270,8,5.6,10]];
+  // The planned line: an offset from the centre line, eased between knots
+  // with a smoothstep. A knot moves at most lineSlope*L/1.5 from the last,
+  // so the line never crosses the current faster than lineSlope.
+  function knots(i) {
+    const s=sections[i];
+    if (s.knots) return s.knots;
+    let k=i;
+    while (k>0&&!sections[k-1].knots) k--;
+    for (;k<i;k++) knots(k);
+    const prev = i ? sections[i-1].knots : null;
+    const r=rand(hash(seed,i,2));
+    const list = prev ? [prev[prev.length-1]] : [[s.z0,0],[-30,0],[12,0]];
+    for (;;) {
+      const [z,l]=list[list.length-1];
+      if (z>=s.z1) break;
+      let next=z+12+10*r();
+      // The last knot sits on the boundary, so the next section starts there.
+      if (next>s.z1-8) next=s.z1;
+      const L=next-z, step=lineSlope*L/1.5;
+      // Aim inside the channel over the next 60 m, so the line is already
+      // in place when the river narrows.
+      let room=Infinity;
+      for (let q=next-4;q<=next+60;q+=2) room=min(room,width(q)-corridor(q)-1.3);
+      room=max(0,room);
+      const target=clamp((r()*2-1)*room*.8+.25*l,-room,room);
+      list.push([next,clamp(target,l-step,l+step)]);
+    }
+    return s.knots=list;
+  }
+  // Lateral offset of the planned line from the centre line, m.
+  function offset(z) {
+    const i=index(z), list=knots(i);
+    let k=1;
+    while (k<list.length-1 && list[k][0]<z) k++;
+    const [za,a]=list[k-1], [zb,b]=list[k];
+    return a+(b-a)*S((z-za)/(zb-za));
+  }
+  const line = z => center(z)+offset(z);
+
+  // Boulders of one section, seeded by the section index alone.
+  function rocksOf(i) {
+    const s=sections[i];
+    if (s.rocks) return s.rocks;
+    ensure(s.z1+40);
+    knots(i+1);
+    const r=rand(hash(seed,i,3)), list=[];
+    // Keep the hull's corridor clear. Check its whole length either side
+    // of the rock, since the boat can be yawed along the line.
+    function clear(x,z,radius,top) {
+      if (top<level(z)-.45) return true;
+      for (let q=z-radius-1.4;q<=z+radius+1.4;q+=.5)
+        if (abs(x-line(q))-radius<corridor(q)) return false;
+      return true;
+    }
+    function boulder(u,z,rx,ry,rz,top,rot=r()*Math.PI) {
+      const x=center(z)+width(z)*u;
+      const y=(abs(u)>.98?ground(x,z):level(z))+top-ry;
+      if (!clear(x,z,max(rx,rz),y+ry)) return false;
+      list.push({x,y,z,rx,ry,rz,rot});
+      return true;
+    }
+    const L=s.z1-s.z0;
+    for (const side of [-1,1]) {
+      // Shoreline outcrops with a scatter of stones around their bases.
+      // Narrows are walled with larger blocks that throw eddies.
+      const count=Math.round(L*(.17+(s.type==='narrows'?.12:0)));
+      for (let n=0;n<count;n++) {
+        const z=s.z0+r()*L;
+        const u=side*(.82+r()*.58);
+        const size=(.4+2.7*r()**1.6)*(s.type==='narrows'?1.35:1);
+        boulder(u,z,size,size*(.54+r()*.52),size*.89,size*(.38+r()*.61));
+        for (let j=0;j<5;j++) {
+          const q=size*(.09+r()*.36);
+          boulder(u+side*(r()-.5)*.34,z+(r()-.5)*size*3,q*1.2,q*.86,q,q*(.19+r()*.68));
+        }
+      }
+    }
+    // Mid-channel boulders, often with a smaller partner in the lee.
+    const count=Math.round(L*s.density*(.8+.4*r()));
+    for (let n=0;n<count;n++) {
+      const z=s.z0+r()*L, rr=rapids(z);
+      const q=(.28+r()**2*1.4)*(.8+.25*rr)*(1+.25*s.d);
+      const u=(r()*2-1)*.9;
+      if (boulder(u,z,q,q*.9,q*1.22,q*(r()*.88-.12)) && r()>.42)
+        boulder(u+r()*.19,z+q*1.16,q*.54,q*.55,q*.59,q*.28);
+    }
+    // The ledge's lip: a broken row of blocks, with the line's chute.
+    if (s.ledge) {
+      for (let u=-.95;u<.95;u+=.12+.1*r()) {
+        const q=.45+.55*r();
+        boulder(u,s.ledge.z-.6-.4*r(),q*1.2,q*.8,q,q*(.15+.35*r()));
+      }
+    }
+    return s.rocks=list;
+  }
+  function rocksNear(z0,z1) {
+    const out=[];
+    for (let i=index(z0-10);sections[i].z0<=z1+10;i++) {
+      for (const rock of rocksOf(i)) if (rock.z>=z0&&rock.z<z1) out.push(rock);
+      ensure(sections[i].z1+1);
+    }
+    return out;
+  }
+  function sectionsIn(z0,z1) {
+    const out=[];
+    for (let i=index(z0);i<sections.length&&sections[i].z0<z1;i++) {
+      const {type,z0:a,z1:b,ledge}=sections[i];
+      out.push({type,z0:a,z1:b,ledge:ledge?{...ledge}:null});
+      ensure(sections[i].z1+1);
+    }
+    return out;
+  }
+  return {seed,zmin,zmax,finish,center,curvature,width,level,rapids,ground,depth,
+    line,offset,corridor,difficulty,rocksNear,sectionsIn,section:z=>sectionsIn(z,z+1e-3)[0]};
+}
+
+// The active course. ?seed=N picks it in the browser, ?length=M sets the
+// finish in metres. The defaults keep tests and links reproducible.
+const query = new URLSearchParams(globalThis.location?.search ?? '');
+export const river = course(Number(query.get('seed')??1)|0,
+  {finish:Number(query.get('length')??170)});
+export const ZMIN = river.zmin, ZMAX = river.zmax, FINISH = river.finish;
+export const {center,width,level,rapids,ground,depth,curvature} = river;
+// Every boulder on the finite range. Streaming code should call
+// river.rocksNear(z0,z1) instead.
+export const rocks = river.rocksNear(ZMIN,ZMAX);
