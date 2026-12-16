@@ -100,13 +100,13 @@ function surfaceAtlas() {
 // exposed boulder rims and paired downstream shear layers in channel space.
 // The live solution supplies both the energy and advection of the resulting
 // foam. This texture alone contains no moving water.
-// The texture shares the hydraulic grid's v coordinate. About 4.5 rows
+// The texture shares the hydraulic grid's v coordinate. Four rows
 // per metre resolve the bow ring of a 20 cm stone.
-function wakeTexture(grid) {
+function wakeTexture(grid,renderer) {
   const nx=256,rate=4,nz=rate*grid.nz,stride=1/rate;
   const texture=new THREE.DataTexture(new Uint8Array(nx*nz*4),nx,nz,THREE.RGBAFormat);
   texture.minFilter=texture.magFilter=THREE.LinearFilter;
-  return streamTexture(grid,texture,rate,paint);
+  return streamTexture(renderer,grid,texture,rate,paint);
   function paint(data,first,begin,count){
     data.fill(0,first*nx*4,(first+count)*nx*4);
     const stones=river.rocksNear(begin-18,begin+count/rate+6);
@@ -1332,7 +1332,7 @@ export function createWater(ctx) {
     wakeMap:local.map,wakeRegion:local.region,wakeResidual:local.residual,
     wakeDrift:local.drift,wakeAdvection:local.advection,
     deltaGrid: {value: new THREE.Vector2(1 / sim.grid.nx, 1 / sim.grid.nz)},
-    channel: {value:field.channel}, flowTime:field.flowTime, wakeMask: {value: wakeTexture(sim.grid)},
+    channel: {value:field.channel}, flowTime:field.flowTime, wakeMask: {value: wakeTexture(sim.grid,renderer)},
     climate:{value:new THREE.Vector4(0,0,1,0)}, motor:{value:false}, hullPose: {value: new THREE.Vector4(1e5,0,0,1)},
     clipPlanes: {value: new THREE.Vector2(camera.near, camera.far)},
     mirrorMatrix: {value: reflection.matrix}, reflection: {value: reflection.texture},

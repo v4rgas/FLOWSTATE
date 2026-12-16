@@ -182,28 +182,36 @@ export function flowMap(sim, renderer) {
   return {channel,flowTime,upload,invalidate};
 }
 
-// Three r180 updates a DataTexture one horizontal range at a time.
-// Until the first upload, leave the range list empty for a full transfer.
-export function streamTexture(grid,texture,rate,fill){
-  const {data,width}=texture.image,stride=4*width
+// Three r180 issues one upload per DataTexture update range and only
+// accepts individual scanlines. Submit a contiguous band in one call,
+// using the same binding cache as the hydraulic array above.
+export function streamTexture(renderer,grid,texture,rate,fill){
+  const {data,width,height}=texture.image
   texture.wrapT=THREE.RepeatWrapping
-  let resident=false
-  texture.onUpdate=()=>{resident=true}
   grid.onRows((begin,end)=>{
     const first=grid.slot(begin)*rate,count=(end-begin)*rate
-    if(count===texture.image.height){
-      texture.clearUpdateRanges()
-      resident=false
+    const entry=renderer.properties.get(texture)
+    const partial=count<height&&entry.__webglTexture&&entry.__version===texture.version
+    const state=renderer.state,gl=renderer.getContext()
+    if(partial){
+      state.activeTexture(gl.TEXTURE0)
+      state.bindTexture(gl.TEXTURE_2D,entry.__webglTexture,gl.TEXTURE0)
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false)
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false)
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT,texture.unpackAlignment)
     }
-    // A seek can straddle the end of the array. Both bands still use
-    // absolute world metres to evaluate the course.
-    for(let i=0;i<count;){
-      const row=i?0:first,n=Math.min(count-i,texture.image.height-row)
-      fill(data,row,begin+i/rate,n)
-      if(resident)for(let j=row;j<row+n;j++)texture.addUpdateRange(j*stride,stride)
-      i+=n
+    try{
+      for(let i=0;i<count;){
+        const row=i?0:first,n=Math.min(count-i,height-row)
+        fill(data,row,begin+i/rate,n)
+        if(partial)gl.texSubImage2D(gl.TEXTURE_2D,0,0,row,width,n,gl.RGBA,
+          texture.type===THREE.FloatType?gl.FLOAT:gl.UNSIGNED_BYTE,data,row*width*4)
+        i+=n
+      }
+    }finally{
+      if(partial)state.unbindTexture()
+      else texture.needsUpdate=true
     }
-    texture.needsUpdate=true
   })
   return texture
 }

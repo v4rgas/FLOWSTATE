@@ -33,7 +33,7 @@ export function makeFoam(ctx,uniforms){
   const band=uniforms.foamBand?.value??new T.Vector2();
   const rowLimits={value:new T.Vector4()};
   const param=new T.DataTexture(new Float32Array(nz*4),1,nz,T.RGBAFormat,T.FloatType);
-  streamTexture(grid,param,rate,(section,row,begin,count)=>{
+  streamTexture(renderer,grid,param,rate,(section,row,begin,count)=>{
     for(let j=0;j<count;j++){
       const z=begin+(j+.5)/rate;
       section.set([center(z),width(z),center(z+.5)-center(z-.5),width(z+.5)-width(z-.5)],(row+j)*4);

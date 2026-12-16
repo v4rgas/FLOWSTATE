@@ -9,7 +9,7 @@ export function returnSections(grid,renderer){
   const n=2*grid.nz;
   const texture=new T.DataTexture(new Float32Array(n*4),1,n,T.RGBAFormat,T.FloatType);
   if(renderer.extensions.has('OES_texture_float_linear'))texture.magFilter=texture.minFilter=T.LinearFilter;
-  return streamTexture(grid,texture,2,(data,row,begin,count)=>{
+  return streamTexture(renderer,grid,texture,2,(data,row,begin,count)=>{
     for(let i=0;i<count;i++){
       const z=begin+(i+.5)/2;
       data.set([center(z),width(z),level(z),level(z+.5)-level(z-.5)],4*(row+i));
