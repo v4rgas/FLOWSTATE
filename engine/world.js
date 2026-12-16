@@ -253,13 +253,15 @@ export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
       let next=z+12+10*r();
       // The last knot sits on the boundary, so the next section starts there.
       if (next>s.z1-8) next=s.z1;
-      const L=next-z, step=lineSlope*L/1.5;
+      // Fast water sets the hull sideways while it turns. Ferrying across
+      // a rapid takes about twice the distance it takes in a pool.
+      const L=next-z, step=lineSlope*L/1.5*(1-.55*rapids(.5*(z+next)));
       // Aim inside the channel over the next 60 m, so the line is already
       // in place when the river narrows.
       let room=Infinity;
       for (let q=next-4;q<=next+60;q+=2) room=min(room,width(q)-corridor(q)-1.3);
       room=max(0,room);
-      const target=clamp((r()*2-1)*room*.8+.25*l,-room,room);
+      const target=clamp((r()*2-1)*room*.55+.25*l,-room,room);
       list.push([next,clamp(target,l-step,l+step)]);
     }
     return s.knots=list;
@@ -355,7 +357,7 @@ export function course(seed=1,{zmin=-64,finish=170,tail=64}={}) {
 // finish in metres. The defaults keep tests and links reproducible.
 const query = new URLSearchParams(globalThis.location?.search ?? '');
 export const river = course(Number(query.get('seed')??1)|0,
-  {finish:Number(query.get('length')??170)});
+  {finish:Number(query.get('length')??1500)});
 export const ZMIN = river.zmin, ZMAX = river.zmax, FINISH = river.finish;
 export const {center,width,level,rapids,ground,depth,curvature} = river;
 // Every boulder on the finite range. Streaming code should call
