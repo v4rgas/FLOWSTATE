@@ -69,6 +69,7 @@ const resist=([linear,quadratic],v)=>v*(linear+quadratic*Math.abs(v))
 // space with its unit face normal {nx,ny,nz} and its velocity {vx,vy,vz}
 // relative to the hull, in world axes. The hull's own motion is added
 // here, so a blade that moves back slower than the boat brakes it.
+// stepHull sets blade.force to the force on the face, N, along its normal.
 export function stepHull(body,dt,water,blade){
   const s=Math.sin(body.yaw),c=Math.cos(body.yaw)
   let wx=0,wz=0
@@ -131,6 +132,7 @@ export function stepHull(body,dt,water,blade){
   const gx=-afloat*hull.weight*water.gx,gz=-afloat*hull.weight*water.gz
   fu+=gx*s+gz*c
   fv+=gx*c-gz*s
+  blade.force=0
   if(blade.wet>0){
     // A flat plate carries a normal force close to ½ρC_d·A·|u|² sin α at
     // an angle of attack α, so take the velocity across the face times the
@@ -145,6 +147,7 @@ export function stepHull(body,dt,water,blade){
     const side=rx*c-rz*s,uy=blade.vy+blade.ny*blade.ny*body.rollRate*side
     const across=ux*blade.nx+uy*blade.ny+uz*blade.nz
     const k=clamp(-bladeDrag*blade.wet*across*Math.hypot(ux,uy,uz),-strength,strength)
+    blade.force=k
     const fx=k*blade.nx,fz=k*blade.nz
     fu+=fx*s+fz*c
     fv+=fx*c-fz*s

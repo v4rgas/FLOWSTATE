@@ -23,9 +23,9 @@ const swimDrag=1.1;
 const watchSwim=2.5;
 // Strokes in the hull's heading frame: forward reach of the blade centre
 // at the catch and at the exit, its distance out from the keel at both
-// ends and at mid-stroke, m, and the time from catch to exit, s. A sweep
-// arcs wide to turn the hull. A back stroke and a reverse sweep run the
-// other way.
+// ends and at mid-stroke, m, and the time from catch to exit at the
+// cadence of a held key, s. A sweep arcs wide to turn the hull. A back
+// stroke and a reverse sweep run the other way.
 const strokes={
   forward:{from:.95,to:-.3,out:[.4,.4],time:.5},
   sweep:{from:.95,to:-.95,out:[.6,1.05],time:.75},
@@ -37,7 +37,23 @@ const strokes={
 const pull=.28,clear=.12;
 // The blade crosses the air at up to this speed, m/s, and turns its face
 // at this rate, 1/s.
-const swing=8,twist=14;
+const swing=12,twist=14;
+// Strokes follow the keys. Each press catches a stroke and a held key
+// drives it to the exit, then repeats it. Releasing the key lifts the
+// blade out at `lift`, m/s, while the wrists turn it edgewise to the
+// water at `feather`, 1/s, so it slices out instead of braking.
+const lift=8,feather=60;
+// Presses closer together than a held key's cadence drive the blade
+// faster: the drive takes .9 of the gap since the last press, down to
+// `quickest` of its held time. A paddler's hands reach about two strokes
+// per second on each side.
+const quickest=.4;
+// Alternate presses of A and D this close together, s, paddle forward
+// instead of sweeping.
+const rhythm=.9;
+// After a stroke the blade waits over the next catch this long, s, then
+// comes to rest.
+const linger=1.5;
 // A stern rudder holds the blade upright near the stern, its face across
 // the hull and turned toward the bow by `angle`, rad, plus `range` per unit
 // of Up or Down. Turned forward it pries the stern away from the blade.
@@ -136,11 +152,19 @@ export function createGame(ctx,input) {
   let speed,impact;
   // The blade target in the heading frame, read by paddler.animate: x to
   // port, z forward, y above the water, m, the unit face normal and the
-  // height of the shaft's pivot over the hull, m. Mode
-  // is rest, approach, drive, rudder or brace. `next` is the stroke the
-  // input asked for, `last` the side of the latest stroke.
+  // height of the shaft's pivot over the hull, m. Mode is rest, ready
+  // (over the next catch), approach, drive, exit, rudder or brace.
   const plan={side:-1,x:0,y:0,z:0,nx:0,ny:0,nz:1,pivot:.7};
-  let mode,kind,progress,next,last,low;
+  let mode,low,since;
+  // `current` is the stroke in the water or on its way, {kind,side,key,
+  // time}: `key` names the control that keeps it going and `time` is its
+  // drive, s. `next` is a stroke waiting for the blade. `progress` runs
+  // from 0 at the catch to 1 at the exit.
+  let current,next,progress;
+  // The side, kind and key of the latest stroke, the time of the latest
+  // press, s, and the stroke keys held in the last frame.
+  let last,pressedAt;
+  const held={left:false,right:false,cruise:false,back:false};
   let heave,heading,camHeight,bank;
   // Bring the buoyancy springs in a little less than their low-frequency lag
   // ahead. Frequencies are in rad/s, decay rates in 1/s.
@@ -158,6 +182,8 @@ export function createGame(ctx,input) {
     get speed(){return speed||0},throttle:0,
     // The largest contact impulse in the last frame, N s.
     get impact(){return impact||0},
+    // The water's force on the blade face in the last step, N.
+    get bladeForce(){return stroke.force||0},
     // Where that contact touched the hull and the rock's outward normal.
     get impactAt(){return impact?{x:contact.x,z:contact.z,nx:contact.nx,nz:contact.nz}:null},
     get ejected(){return !!ejected},
@@ -194,7 +220,9 @@ export function createGame(ctx,input) {
     impact=0;
     Object.assign(body,{roll:0,rollRate:0,lean:0,slipX:null,slipZ:null});capsized=false;
     Object.assign(plan,{side:-1,x:-rest.x,y:rest.y,z:rest.z,nx:0,ny:0,nz:1,pivot:.7});
-    mode='rest';next=null;last=1;
+    mode='rest';current=next=null;since=0;
+    last={side:1,kind:'forward',key:null};pressedAt=-Infinity;
+    for(const k in held)held[k]=false;
     heave=bank=azimuth=elevation=viewAzimuth=viewElevation=hold=0;
     releaseAge=null;
     radius=zoomFactor=1;
@@ -303,60 +331,135 @@ export function createGame(ctx,input) {
     const n=Math.hypot(plan.nx,plan.ny,plan.nz);
     plan.nx/=n;plan.ny/=n;plan.nz/=n;
   }
-  // The blade on its stroke path at progress u in [0,1]: it eases in and
+  // The blade on a stroke path at progress u in [0,1]: it eases in and
   // out of the drive, plunges after the catch and lifts before the exit,
   // with the face square to its path. Returns the catch point at u = 0.
-  function path(u,side){
-    const k=strokes[kind],e=u-.7*Math.sin(2*Math.PI*u)/(2*Math.PI);
+  const ease=u=>u-.7*Math.sin(2*Math.PI*u)/(2*Math.PI);
+  function path(u,side,kind){
+    const k=strokes[kind],e=ease(u);
     const z=k.from+(k.to-k.from)*e,rise=k.out[1]-k.out[0];
     const x=side*(k.out[0]+rise*Math.sin(Math.PI*e)),dx=side*rise*Math.PI*Math.cos(Math.PI*e),dz=k.to-k.from;
     const depth=smooth(0,.15,u)*(1-smooth(.82,1,u)),n=Math.hypot(dx,dz);
     return {x,y:clear-(clear+pull)*depth,z,nx:dx/n,nz:dz/n};
   }
-  // Read the controls and set the blade target for this frame. A tap
-  // queues one stroke and a held key repeats it. A rudder or a brace takes
-  // the blade at once.
+  // The progress at which a stroke's path passes the reach z, or null
+  // when the blade is past the middle of the stroke and too late to catch.
+  function reach(z,kind){
+    const k=strokes[kind],t=(z-k.from)/(k.to-k.from);
+    if(t>.5)return null;
+    let lo=0,hi=.5;
+    for(let i=0;i<20;i++){const u=(lo+hi)/2;if(ease(u)<t)lo=u;else hi=u;}
+    return lo;
+  }
+  // The stroke the held keys ask for. W cruises on alternate sides and S
+  // backs on alternate sides, or sweeps in reverse with A or D. A or D
+  // alone sweeps on its side, but answering the other key within
+  // `rhythm` it paddles forward.
+  const keyHeld={left:c=>c.stroke.left&&!c.stroke.right&&!c.back,right:c=>c.stroke.right&&!c.stroke.left&&!c.back,
+    cruise:c=>!c.back&&(c.cruise&&c.stroke.left===c.stroke.right||c.stroke.left&&c.stroke.right),
+    back:c=>c.back&&c.stroke.left===c.stroke.right,
+    reverseLeft:c=>c.back&&c.stroke.left&&!c.stroke.right,reverseRight:c=>c.back&&c.stroke.right&&!c.stroke.left};
+  function request(c,now){
+    const other=-last.side;
+    if(keyHeld.reverseLeft(c))return {kind:'reverse',side:1,key:'reverseLeft'};
+    if(keyHeld.reverseRight(c))return {kind:'reverse',side:-1,key:'reverseRight'};
+    if(keyHeld.back(c))return {kind:'back',side:other,key:'back'};
+    for(const [key,side] of [['left',1],['right',-1]]){
+      if(!keyHeld[key](c))continue;
+      const answer=last.key===(side>0?'right':'left')&&now-pressedAt<rhythm;
+      return {kind:answer?'forward':'sweep',side,key};
+    }
+    if(keyHeld.cruise(c))return {kind:'forward',side:other,key:'cruise'};
+    return null;
+  }
+  // Start the drive of `next` from wherever the blade is: from its catch,
+  // or partway along when the blade already hangs over the path.
+  function begin(u){
+    current=next;next=null;progress=u;mode='drive';
+    last={side:current.side,kind:current.kind,key:current.key};
+  }
+  // Read the controls and set the blade target for this frame. A press
+  // catches a stroke, a held key drives it and repeats it, and a release
+  // lifts the blade out at once. A rudder or a brace takes the blade.
   function steer(dt){
-    const c=input.controls();
+    const c=input.controls(),now=api.elapsed;
     // The hips take about a quarter second to edge the hull fully. A
     // brace snaps them back under the body.
     body.lean+=clamp((c.brace?0:c.lean)-body.lean,-dt/.25,dt/.25);
     // The hands drop to the deck for a low brace, so the shaft lies
     // almost flat and the face can too.
     plan.pivot=damp(plan.pivot,c.brace?.3:.7,12,dt);
-    const {left,right}=c.stroke,turn=left!==right?(left?1:-1):0;
-    const alternate=-(mode==='drive'||mode==='approach'?plan.side:last);
-    const want=c.back?{kind:turn?'reverse':'back',side:turn||alternate}:
-      turn?{kind:'sweep',side:turn}:c.cruise||left?{kind:'forward',side:alternate}:null;
-    if(want)next=want;
+    const keys={left:c.stroke.left,right:c.stroke.right,cruise:c.cruise,back:c.back};
+    let pressed=false;
+    for(const k in keys){pressed||=keys[k]&&!held[k];held[k]=keys[k];}
     if(c.brace){
       // Brace on the side the hull leans to, or the one the hips edge to.
       if(mode!=='brace')low=Math.abs(body.roll)>.03?-Math.sign(body.roll):-Math.sign(c.lean)||plan.side;
-      mode='brace';next=null;
+      mode='brace';current=next=null;
       aim(dt,low,low*brace.x,brace.y,brace.z,0,1,0);
       return;
     }
     if(c.rudder.left!==c.rudder.right){
-      mode='rudder';next=null;
+      mode='rudder';current=next=null;
       const side=c.rudder.left?1:-1,a=rudder.angle+rudder.range*clamp(c.angle,-1,1);
       aim(dt,side,side*rudder.x,rudder.y,rudder.z,side*Math.cos(a),0,Math.sin(a));
       return;
     }
-    if(mode==='rudder'||mode==='brace')mode='rest';
+    if(mode==='rudder'||mode==='brace'){mode='rest';since=now;}
+    const want=request(c,now);
+    if(pressed&&want){
+      // A press sets the cadence from the gap since the one before.
+      const time=strokes[want.kind].time;
+      next={...want,time:time*clamp(.9*(now-pressedAt)/strokes.forward.time,quickest,1)};
+      pressedAt=now;
+      if(mode==='drive')mode='exit';
+    }
+    // A stroke whose key is let go, or that a press replaced, leaves the water.
+    if(mode==='drive'&&!keyHeld[current.key](c))mode='exit';
+    if(next&&!keyHeld[next.key](c))next=null;
     if(mode==='drive'){
-      progress+=dt/strokes[kind].time;
+      // A catch from partway along plunges first, as fast as the blade
+      // swings, and pulls once it is in.
+      if(plan.y<=path(progress,current.side,current.kind).y+.05)progress+=dt/current.time;
       if(progress<1){
-        const p=path(progress,plan.side);
-        Object.assign(plan,{x:p.x,y:p.y,z:p.z});
+        const p=path(progress,current.side,current.kind);
+        plan.x=p.x;plan.z=p.z;plan.y+=clamp(p.y-plan.y,-swing*dt,swing*dt);
         turnFace(p.nx,0,p.nz,1);
         return;
       }
-      mode='rest';
+      // A held key strokes again at the held cadence.
+      mode='ready';since=now;
+      if(want)next={...want,time:strokes[want.kind].time};
     }
-    if(mode==='rest'&&next){mode='approach';({kind,side:last}=next);next=null;}
-    if(mode==='approach'){
-      const p=path(0,last);
-      if(aim(dt,last,p.x,p.y,p.z,p.nx,0,p.nz)&&plan.side===last){mode='drive';progress=0;}
+    if(mode==='exit'){
+      // Lift up and a little out, turning the face across the hull. The
+      // hands keep the blade still in the water the hull moves through,
+      // so it slices out instead of braking.
+      const {vx,vz}=water.flow[1],through=(body.vx-vx)*Math.sin(body.yaw)+(body.vz-vz)*Math.cos(body.yaw);
+      plan.y=Math.min(clear,plan.y+lift*dt);
+      plan.x+=plan.side*.5*dt;
+      plan.z-=Math.max(0,through)*dt;
+      turnFace(1,0,0,1-Math.exp(-feather*dt));
+      if(plan.y<clear)return;
+      mode='ready';since=now;
+    }
+    if(next){
+      // Catch at once where the blade already hangs over the path.
+      const u=plan.side===next.side&&mode!=='approach'?reach(plan.z,next.kind):null;
+      if(u!==null&&Math.abs(plan.x-path(u,next.side,next.kind).x)<.25){begin(u);return;}
+      mode='approach';
+      const p=path(0,next.side,next.kind);
+      if(aim(dt,next.side,p.x,p.y,p.z,p.nx,0,p.nz)&&plan.side===next.side)begin(0);
+      return;
+    }
+    if(mode==='approach'){mode='ready';since=now;}
+    // Wait over the catch a stroke on this side would repeat or the other
+    // side would answer, then rest across the deck.
+    if(mode==='ready'&&now-since>linger)mode='rest';
+    if(mode==='ready'){
+      const same=last.kind==='sweep'||last.kind==='reverse',side=same?last.side:-last.side;
+      const p=path(0,side,last.kind);
+      aim(dt,side,p.x,p.y,p.z,p.nx,0,p.nz);
     }else aim(dt,plan.side,plan.side*rest.x,rest.y,rest.z,0,0,1);
   }
 
