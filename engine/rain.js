@@ -196,7 +196,7 @@ export function createRain(ctx,fields){
         float drop=max(0.,speed*remaining);
         float gust=.057*sin(.43*tick+.12*xz.y),ease=1./(1.+drop*.125);
         vec2 air=xz-drop*vec2(.17+gust*ease,.056);
-        vec2 delta=air-cameraPosition.xz;
+        vec2 delta=air+modelMatrix[3].xz-cameraPosition.xz;
         gl_Position=vec4(2.,2.,2.,1.);
         if(!hit&&dot(delta,delta)>${(limit*limit).toFixed(2)})return;
         float sy=(xz.y-span.x)/span.y;
@@ -233,6 +233,7 @@ export function createRain(ctx,fields){
           p.xz+=t*(advection(current.xy)+trajectory.xz);
           alpha*=3.35*(1.-smoothstep(.018,.125,t));
         }
+        p+=modelMatrix[3].xyz;
         float distance=length(p-cameraPosition);
         alpha*=smoothstep(.6,2.2,distance)*(1.-smoothstep(6.76,${limit},distance));
         vec4 q=viewMatrix*vec4(p,1.);

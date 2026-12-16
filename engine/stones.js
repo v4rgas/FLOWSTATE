@@ -178,7 +178,7 @@ const vertexShader=eventsGLSL+/* glsl */`
       alpha*=.43+.57*position.z;
     }
     offset-=axis.zw*(y*.049);
-    vec3 point=vec3(impact.x,root.x,impact.y);
+    vec3 point=modelMatrix[3].xyz+vec3(impact.x,root.x,impact.y);
     point+=size*vec3(offset.x,y+dot(root.yz,offset),offset.y);
     toEye=cameraPosition-point;
     vec4 mv=viewMatrix*vec4(point,1.);

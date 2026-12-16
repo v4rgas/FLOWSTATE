@@ -447,7 +447,7 @@ class Patch {
   }
 }
 
-function canopyMaterial(renderer, elapsed, low, sunDepth, blades=false,manager) {
+function canopyMaterial(renderer, elapsed, low, sunDepth, riverOrigin, blades=false,manager) {
   const map = blades?null:foliage()
   if(map){
     map.colorSpace = THREE.SRGBColorSpace
@@ -458,10 +458,11 @@ function canopyMaterial(renderer, elapsed, low, sunDepth, blades=false,manager) 
     alphaToCoverage: !low&&!blades,
   })
   material.onBeforeCompile = shader => {
+    shader.uniforms.riverOrigin=riverOrigin
     shader.uniforms.uGustTime = elapsed
     shader.uniforms.valleyFloor = valleyFloor
     softenSun(shader,sunDepth,low)
-    shader.vertexShader = 'attribute float flutter, billboard; uniform float uGustTime, valleyFloor;\n' +
+    shader.vertexShader = 'attribute float flutter, billboard; uniform vec3 riverOrigin; uniform float uGustTime, valleyFloor;\n' +
       shader.vertexShader.replace('#include <fog_vertex>',ridgeFogVertex)
       .replace('#include <begin_vertex>', `
       #include <begin_vertex>
@@ -472,7 +473,7 @@ function canopyMaterial(renderer, elapsed, low, sunDepth, blades=false,manager) 
         vec2 toward = normalize(cameraPosition.xz - (axis+modelMatrix[3].xz));
         transformed.xz = axis + billboard * vec2(toward.y, -toward.x);
       }
-      vec3 anchor=(modelMatrix*vec4(position,1.)).xyz;
+      vec3 anchor=(modelMatrix*vec4(position,1.)).xyz+riverOrigin;
       float breeze = sin(anchor.z * 0.23 + position.x * 0.21 - uGustTime * 1.48);
       float ripple = sin(anchor.y * 1.41 + position.x * 2.17 - uGustTime * 3.83);
       float gust = .68 + .29 * sin(.06*anchor.z + .14*position.x - .64*uGustTime);
@@ -784,12 +785,12 @@ export function makeForestChunk(group,low,base,rocks,surfaceAt){
   return new Float64Array(crowns)
 }
 
-export function createForest({scene,camera,renderer,low,sunDepth,assets}){
+export function createForest({scene,camera,renderer,low,sunDepth,assets,origin}){
   const group=new THREE.Group()
   group.name='Riparian forest'
   scene.add(group)
   const elapsed={value:0}
-  const material=canopyMaterial(renderer,elapsed,low,sunDepth,false,assets)
+  const material=canopyMaterial(renderer,elapsed,low,sunDepth,origin,false,assets)
   const crowns=[]
   return {group,material,crowns,foliageShadow,update(_dt,time){
     elapsed.value=time

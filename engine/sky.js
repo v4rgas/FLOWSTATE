@@ -122,6 +122,7 @@ function weatherMap(n) {
 }
 
 const fragmentShader=/* glsl */`
+  uniform vec3 riverOrigin;
   varying vec3 rd;
   uniform vec3 lightDir,solar;
   uniform float clock,warm,storm,haze;
@@ -241,10 +242,10 @@ const fragmentShader=/* glsl */`
   }
 `;
 
-export function atmosphere(sunDir,low=false) {
+export function atmosphere(sunDir,low=false,riverOrigin) {
   const table=scatteringTable(low);
   const uniforms={
-    lightDir:{value:sunDir},clock:{value:0},warm:{value:0},storm:{value:0},haze:{value:1},
+    riverOrigin,lightDir:{value:sunDir},clock:{value:0},warm:{value:0},storm:{value:0},haze:{value:1},
     weather:{value:weatherMap(low?256:512)},scattering:{value:table.lookup},
     solar:{value:table.direct}
   };

@@ -49,7 +49,7 @@ const vertex=/* glsl */`
       float fall=t*4.905/up;
       vec2 jet=axis*(.65+.20*speed+1.04*h.x)+crossflow*(h.y-.5)*3.;
       vec2 p=launch.xz+t*jet+crossflow*(h.w-.5)*span;
-      point=vec3(p.x,launch.y+t*(up-4.905*t),p.y);
+      point=modelMatrix[3].xyz+vec3(p.x,launch.y+t*(up-4.905*t),p.y);
       mvPosition=viewMatrix*vec4(point,1.);
       vec3 velocity=mat3(viewMatrix)*vec3(jet.x,up-9.81*t,jet.y);
       // Approaching the eye also moves an off-axis drop across the image.
@@ -114,7 +114,7 @@ const vertex=/* glsl */`
         fold=vec3(-axis.x*rise-side.x*run,run,-axis.y*rise-side.y*run);
       }
       vec2 p=launch.xz+axis*advance+crossflow*spread;
-      point=vec3(p.x,y,p.y);
+      point=modelMatrix[3].xyz+vec3(p.x,y,p.y);
       sheet=vec4(local*(crest.x<0.?1.63:1.18),s,v);
       // The receiving water falls away below a spilling front. Estimate
       // its descent for breakup only. The mesh keeps its ballistic height,

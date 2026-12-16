@@ -6,6 +6,7 @@ import {returnWind} from './return-light.js';
 import * as T from '../node_modules/three/build/three.module.js';
 import {createLens} from './lens.js';
 import {cameraSamples} from './aerial.js';
+import {createOrigin} from './window.js';
 import {clamp,level} from './world.js';
 
 import {atmosphere} from './sky.js';
@@ -58,7 +59,7 @@ export function createStage(canvas,renderer) {
   const lens=createLens(renderer,low);
   const scene=new T.Scene();
   const camera=new T.PerspectiveCamera(54,1,.12,1400);
-  const mirror=camera.clone();
+  const origin=createOrigin(level),eye=camera.clone(),mirror=camera.clone();
   const drawMirror=()=>renderer.render(scene,mirror);
   renderer.autoClear=false;
   renderer.shadowMap.enabled=true;
@@ -79,7 +80,7 @@ export function createStage(canvas,renderer) {
   sun.shadow.bias=-.00016;
   sun.shadow.normalBias=.095;
   sun.shadow.intensity=.88;
-  const sky=atmosphere(sunDir,low);
+  const sky=atmosphere(sunDir,low,origin);
   sunDepth.cloud=createCloudLight(sky.material.uniforms.weather.value);
   const ambient=new T.HemisphereLight(0xc2d6ed,0xb8a689,1.21);
   scene.add(sun,sun.target,ambient,sky);
@@ -183,7 +184,7 @@ export function createStage(canvas,renderer) {
     camera.getWorldDirection(ahead).setY(0);
     if(ahead.lengthSq()<1e-6)ahead.set(0,0,1);
     ahead.normalize().multiplyScalar(shadowLead).add(camera.position);
-    const x=ahead.x,z=clamp(ahead.z);
+    const x=ahead.x,z=ahead.z;
     if(!shadowCut&&Math.hypot(x-shadowX,z-shadowZ)<shadowStep)return;
     shadowX=x;shadowZ=z;
     // Three aims the shadow camera with lookAt and a +Y up vector.
@@ -215,6 +216,7 @@ export function createStage(canvas,renderer) {
   function invalidate(shadows=false){dirty=true;if(shadows)shadowCut=true;}
   function draw(ctx,t) {
     const {landscape,water,forest,effects,game,params,gpuProfile}=ctx;
+    if(origin.follow(game.boat.position.z,scene))invalidate(true);
     camera.updateMatrixWorld();
     pv.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
     const moved=!prevPV.equals(pv);
@@ -271,6 +273,7 @@ export function createStage(canvas,renderer) {
     if(jittered&&!jitter)dirty=true;
     jittered=jitter;
     renderedPV.multiplyMatrices(projection,camera.matrixWorldInverse);
+    origin.view(camera,eye);
     // Economy's stationary mirror normally stays cached. Update it only
     // for visible steps in the wet surface response, including final dry.
     const rain=landscape.maps.rainState.value;
@@ -289,7 +292,7 @@ export function createStage(canvas,renderer) {
       const terrain=gpuProfile?.begin('terrainRefraction');
       renderer.setRenderTarget(refraction);
       renderer.clear();
-      drawTerrain(renderer,scene,camera,terrainScale.value);
+      drawTerrain(renderer,scene,eye,terrainScale.value);
       terrain?.end();
       // Projective coordinates continue to use the last mirror camera until
       // the next refresh. This makes an amortized update stable during a run.
@@ -300,7 +303,7 @@ export function createStage(canvas,renderer) {
         moving?(software?6:2):scale<.93||underway?2:1;
       if(reflect && (resume || dirty || prevView!==params.view ||
           ((moved||!low||drying||wetLens)&&frame-lastMirror>=mirrorPeriod))) {
-        reflectedCamera(camera,mirror,reflection.matrix,ctx.submerged,mirrorHeight(ctx),ctx.waterline);
+        reflectedCamera(eye,mirror,reflection.matrix,ctx.submerged,mirrorHeight(ctx)-origin.value.y,ctx.waterline);
         // The oblique plane changes z but not xy. Reconstruct hit
         // distances from the complete projection used by the depth pass.
         reflection.fromTexture.set(.5,0,0,.5, 0,.5,0,.5, 0,0,.5,.5, 0,0,0,1)
@@ -344,7 +347,7 @@ export function createStage(canvas,renderer) {
     }
     water.group.visible=effects.group.visible=true;
     game.group.visible=game.active;
-    renderer.render(scene,camera);
+    renderer.render(scene,eye);
     if(transient)gl.invalidateFramebuffer?.(gl.FRAMEBUFFER,transientDepth);
     geometry?.end();
     const post=gpuProfile?.begin('post');
@@ -356,5 +359,5 @@ export function createStage(canvas,renderer) {
     }
     landscape.group.visible=forest.group.visible=sky.visible=true;
   }
-  return {renderer,detach,camera,scene,sunDepth,low,advanced:!low&&type===T.HalfFloatType,software,sunDir,sunWater,reflection,refraction,draw,invalidate,resize,measure};
+  return {origin,renderer,detach,camera,scene,sunDepth,low,advanced:!low&&type===T.HalfFloatType,software,sunDir,sunWater,reflection,refraction,draw,invalidate,resize,measure};
 }

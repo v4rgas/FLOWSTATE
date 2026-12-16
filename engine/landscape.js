@@ -72,6 +72,7 @@ function loadMaps(low,manager) {
 // descends tens of metres.
 export const valleyFloor={value:0};
 const common = /*glsl*/`
+  uniform vec3 riverOrigin;
   uniform float valleyFloor;
   varying vec3 vLandPos;
   varying vec3 vSurface;
@@ -220,7 +221,7 @@ const groundShader = /*glsl*/`
   }
   #ifndef LIGHT_TERRAIN
     if(sheen>0.) {
-      vec3 incident = normalize(vLandPos-cameraPosition);
+      vec3 incident = normalize(vLandPos-riverOrigin-cameraPosition);
       vec3 poolNormal = normalize(up+.41*micro);
       float f = 1.-saturate(-dot(incident,poolNormal));
       float skylight = smoothstep(.03,.46,reflect(incident,poolNormal).y);
@@ -313,7 +314,7 @@ const rockShader = /*glsl*/`
     gloss = max(gloss,sheet*(.48+.52*crevice));
   }
   // A thin water film catches the sky, with a brighter rim at grazing angles.
-  vec3 eye = normalize(cameraPosition-vLandPos);
+  vec3 eye = normalize(cameraPosition+riverOrigin-vLandPos);
   vec3 worn = normalize(up+.39*micro);
   float fresnel = .022+.48*pow(1.-clamp(dot(eye,worn),0.,1.),4.);
   float sky = smoothstep(-.21,.53,reflect(-eye,worn).y);
@@ -423,10 +424,10 @@ const timberShader = /*glsl*/`
 export const ridgeFogVertex = /*glsl*/`
   #include <fog_vertex>
   #if defined(USE_FOG) && defined(FOG_EXP2)
-    float above=(modelMatrix*vec4(transformed,1.)).y-valleyFloor;
+    float above=(modelMatrix*vec4(transformed,1.)).y+riverOrigin.y-valleyFloor;
     if(vFogDepth>80. && above>12.){
       float ridge=smoothstep(80.,122.,vFogDepth)*smoothstep(12.,32.,above);
-      ridge*=1.-smoothstep(23.,52.,cameraPosition.y-valleyFloor);
+      ridge*=1.-smoothstep(23.,52.,cameraPosition.y+riverOrigin.y-valleyFloor);
       float thinAir=mix(.88,.33,smoothstep(7.,98.,above));
       vFogDepth*=mix(1.,thinAir,ridge);
     }
@@ -455,7 +456,7 @@ function stratifiedMaterial(maps, kind, low) {
         vGrain = grain;
       #endif
       vMarks = vec2(0.);
-      vLandPos = (modelMatrix*vec4(transformed,1.)).xyz;
+      vLandPos = (modelMatrix*vec4(transformed,1.)).xyz+riverOrigin;
       vSurface = normal;`);
     shader.fragmentShader = common + mapping + (spray?rockFilmGLSL:'') + shader.fragmentShader
       .replace('#include <map_fragment>', `
@@ -503,7 +504,7 @@ function stratifiedMaterial(maps, kind, low) {
           float h=max(.001,(vLandPos.y-valleyFloor-5.)*.05);
           float column=.167+.684*(1.-exp(-h))/h;
           float altitude=smoothstep(7.,98.,vLandPos.y-valleyFloor);
-          float overlook=smoothstep(23.,52.,cameraPosition.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
+          float overlook=smoothstep(23.,52.,cameraPosition.y+riverOrigin.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
           float layer=mix(mix(.88,.33,altitude),column,(1.-rainState.x)*(1.-overlook));
           float depth=mix(vFogDepth,.91*d,ridge*(1.-overlook));
           vMarks.y=depth*mix(layer,1.,overlook);
@@ -514,7 +515,7 @@ function stratifiedMaterial(maps, kind, low) {
           float altitude = smoothstep(7.,98.,vLandPos.y-valleyFloor);
           // A descending view crosses the same valley haze in front of
           // the far rock as in front of the trees overlapping its base.
-          float overlook=smoothstep(23.,52.,cameraPosition.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
+          float overlook=smoothstep(23.,52.,cameraPosition.y+riverOrigin.y-valleyFloor)*smoothstep(92.,224.,vFogDepth);
           float air=(1.-rainState.x)*(1.-overlook);
           float path=fogDensity*vMarks.y;
           // The distant divide is seen through a second basin of valley air.
@@ -1276,6 +1277,7 @@ export function createLandscape(ctx) {
   const maps=loadMaps(low,ctx.assets);
   if(sunDepth)maps.sunlightDepth=sunDepth;
   maps.valleyFloor=valleyFloor;
+  maps.riverOrigin=ctx.origin;
   maps.rainState={value:new THREE.Vector4(0,0,0,0)};
   const shower=rainWetness(maps.rainState.value);
   const coating=low?null:rockFilm(sim,maps);

@@ -278,9 +278,10 @@ const vertex=/* glsl */`
       vec3 h=cycle(cell,clock,age,rolled,life);
     #endif
     float fade=smoothstep(.006,.193,age)*(1.-smoothstep(.69,.986,age));
+    root+=modelMatrix[3].xyz;
     float range=length(root-cameraPosition);
     fade*=smoothstep(1.64,2.66,range)*(1.-smoothstep(7.7,11.3,range))*smoothstep(.293,.693,blob.w);
-    fade*=(1.-immersion)*smoothstep(1.91,3.1,length(root.xz-hullPose.xy));
+    fade*=(1.-immersion)*smoothstep(1.91,3.1,length(root.xz-modelMatrix[3].xz-hullPose.xy));
     if(fade<.047)return;
     #ifdef PORTABLE
       vec4 dynamics=velocity;

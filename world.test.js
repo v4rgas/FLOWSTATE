@@ -146,3 +146,60 @@ test('collision rows follow the paddler and restart',()=>{
       assert.ok(rows.get(Math.floor(rock.z/rockRow)).includes(rock))
   }
 })
+
+import {Scene,PerspectiveCamera,Vector3} from 'three'
+import {createOrigin,chunk} from './engine/window.js'
+import {createGame} from './engine/kayak.js'
+import {controls,cruise} from './autopilot.js'
+import {buildChunk} from './engine/chunk-worker.js'
+
+test('rebasing the physics hierarchy and draw camera preserves the next stroke',()=>{
+  function run(rebase){
+    const sim=createHydro(),scene=new Scene(),camera=new PerspectiveCamera(64,16/9)
+    const origin=createOrigin(river.level),eye=camera.clone()
+    const game=createGame({scene,camera,sim},{controls:()=>controls(cruise)})
+    sim.update(0,{flow:riverFlow})
+    game.start()
+    for(let i=0;i<60;i++){
+      sim.update(1/60,{flow:riverFlow})
+      game.update(1/60)
+      if(rebase&&i===30){
+        camera.updateMatrixWorld()
+        const view=game.boat.position.clone().applyMatrix4(camera.matrixWorldInverse)
+        assert.equal(origin.follow(511.99,scene),false)
+        assert.equal(origin.follow(512,scene),true)
+        assert.equal(origin.value.z,512)
+        assert.ok(origin.value.y<0)
+        origin.view(camera,eye)
+        const local=game.boat.getWorldPosition(new Vector3()).applyMatrix4(eye.matrixWorldInverse)
+        assert.ok(local.distanceTo(view)<1e-10)
+      }
+    }
+    return [game.boat.position,game.boat.quaternion.toArray(),game.blade.face,camera.position,game.speed,game.clock]
+  }
+  assert.deepEqual(run(true),run(false))
+})
+
+test('adjacent worker chunks share terrain normals, water edges and forest cover',()=>{
+  const z=chunk*104
+  const a=buildChunk(z,true),b=buildChunk(z+chunk,true)
+  function edge(data,g,at){
+    const {position,normal}=g.attributes,out=[]
+    for(let i=0;i<position.array.length;i+=3){
+      if(position.array[i+2]!==at)continue
+      out.push([position.array[i],position.array[i+1]+data.base.y,
+        ...normal?normal.array.slice(i,i+3):[]])
+    }
+    return out
+  }
+  for(const data of [a,b]){
+    assert.ok(data.crowns.length>0)
+    assert.ok(data.meshes.some(g=>g.material==='forest'&&g.index.length>0))
+  }
+  const left=[a.meshes[0],...a.water],right=[b.meshes[0],...b.water]
+  for(let i=0;i<left.length;i++){
+    const seam=edge(a,left[i],chunk)
+    assert.ok(seam.length>30)
+    assert.deepEqual(seam,edge(b,right[i],0))
+  }
+})

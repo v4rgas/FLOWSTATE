@@ -69,7 +69,7 @@ uniform vec3 sunDir;
   // the existing filtered shadow depth, avoiding a second lighting pass.
   float lightAt(vec3 p) {
     #ifdef SPRAY_SHADOW
-      vec4 q=sprayMatrix*vec4(p,1.);
+      vec4 q=sprayMatrix*vec4(p+modelMatrix[3].xyz,1.);
       vec3 coord=q.xyz/q.w;
       if(all(greaterThan(coord,vec3(0.)))&&all(lessThan(coord,vec3(1.))))
         return texture(sprayDepth,coord-vec3(0.,0.,.00016));
@@ -110,7 +110,7 @@ void main(){
   intensity = shape.zw;
   vec4 mvPosition = modelViewMatrix * vec4(origin, 1.);
   float distanceFromEye = -mvPosition.z;
-  backlight = smoothstep(.3,.97,dot(normalize(origin-cameraPosition),sunDir));
+  backlight = smoothstep(.3,.97,dot(normalize(origin+modelMatrix[3].xyz-cameraPosition),sunDir));
   #if defined(PLUME) || defined(DROP) || defined(SHEET)
     sunlight=1.;
   #endif
@@ -205,7 +205,7 @@ void main(){
       q.y-=(t-travel)*(9.81/drag);
       vec3 path=direction*decay-vec3(0.,9.81*travel,0.);
       vec3 face=cross(across,path);
-      vec3 eye=cameraPosition-q;
+      vec3 eye=cameraPosition-modelMatrix[3].xyz-q;
       float d2=max(.01,dot(eye,eye));
       float facing=abs(dot(face,eye))*inversesqrt(max(1e-8,dot(face,face)*d2));
       float resolved=smoothstep(.00007,.0017,shape.x*shape.x/d2);

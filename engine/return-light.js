@@ -92,7 +92,7 @@ export const reflectedLightGLSL=/* glsl */`
     vec2 q=p.xz+r*height;
     vec2 dx=dFdx(q),dz=dFdy(q);
     float pixel2=max(dot(dx,dx),dot(dz,dz));
-    float d2=dot(p-cameraPosition,p-cameraPosition);
+    float d2=dot(p-riverOrigin-cameraPosition,p-riverOrigin-cameraPosition);
     float facing=dot(wall,vec3(L.x,-L.y,L.z));
     if(!receiver||height<.015||height>1.86||facing<-.11||d2>1600.||sunWater.w<.01||
        pixel2>.104)return 0.;
@@ -136,7 +136,7 @@ export const reflectedLightGLSL=/* glsl */`
 
     // Test the solar segment at the water, independent of whether
     // direct sun reaches the rock. Use the actual clipped shadow map.
-    vec4 hit=directionalShadowMatrix[0]*vec4(q.x,p.y-h,q.y,1.);
+    vec4 hit=directionalShadowMatrix[0]*vec4(vec3(q.x,p.y-h,q.y)-riverOrigin,1.);
     vec3 uv=hit.xyz/hit.w;
     if(any(lessThan(uv,vec3(0.)))||any(greaterThan(uv,vec3(1.))))return 0.;
     float direct=texture(sunlightDepth,uv-vec3(0.,0.,.00012));

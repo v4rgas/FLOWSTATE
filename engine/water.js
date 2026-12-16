@@ -220,6 +220,7 @@ const shared = /* glsl */`
   uniform float headSea, gustClock;
   uniform vec3 rollerPace;
   // World z of the grid's first row edge and the grid length in metres.
+  uniform vec3 riverOrigin;
   uniform vec2 span;
   uniform vec4 climate; // warm sun, storm fraction, optical clarity, polarizer
   uniform sampler2D frothMap, foamHistory;
@@ -285,7 +286,8 @@ const vertexShader = shared + /* glsl */`
   uniform vec2 deltaGrid;
   void main() {
     vec4 hydro = flowAt(uv);
-    vec3 world = (modelMatrix*vec4(position,1.)).xyz;
+    vec3 localPoint=(modelMatrix*vec4(position,1.)).xyz;
+    vec3 world=localPoint+riverOrigin;
     vec2 st = world.xz;
     float foamZone = hydro.a;
     float fade = 1. - smoothstep(.87, 1.02, abs(uv.x * 2. - 1.));
@@ -374,9 +376,9 @@ const vertexShader = shared + /* glsl */`
     // A rising lip can reach the near plane even at the river's 66 cm
     // flight floor. Ease the highest crests close to the lens, except
     // in the chute view, which looks through the rapid on purpose.
-    float high=world.y-cameraPosition.y+.311;
+    float high=world.y-riverOrigin.y-cameraPosition.y+.311;
     if(!rapidCamera && high>0.){
-      vec2 d=world.xz-cameraPosition.xz;
+      vec2 d=world.xz-riverOrigin.xz-cameraPosition.xz;
       float r2=dot(d,d);
       if(r2<.98*.98){
         float lens=1.-smoothstep(.31*.31,.98*.98,r2);
@@ -392,7 +394,7 @@ const vertexShader = shared + /* glsl */`
     vGrid = uv;
     vec2 rel = world.xz - hullPose.xy;
     vHull = vec2(dot(rel,vec2(hullPose.w,-hullPose.z)),dot(rel,hullPose.zw));
-    vec4 worldPosition = vec4(world, 1.);
+    vec4 worldPosition=vec4(world-riverOrigin,1.);
     vec4 mvPosition = viewMatrix * worldPosition;
     vec3 transformedNormal = mat3(viewMatrix) * vPlane;
     vClip = projectionMatrix * mvPosition;
@@ -506,7 +508,7 @@ const fragmentShader = shared + /* glsl */`
   // colour coordinate, water path and unbent terrain depth gap.
   vec4 bedRay(vec2 screen,vec3 V,vec3 ray,float depth){
     float basePath=thickness(screen);
-    float radial=length(cameraPosition-vWorld)/max(.01,vClip.w);
+    float radial=length(cameraPosition+riverOrigin-vWorld)/max(.01,vClip.w);
     float vertical=min(depth,max(0.,basePath*radial*max(.21,V.y)));
     float distanceAlongRay=vertical/max(.52,-ray.y);
     // Project only the displacement to keep precision far downstream.
@@ -732,7 +734,7 @@ const fragmentShader = shared + /* glsl */`
     // larger shifts for the distant horizon and soften the finest glints.
     vec3 R=reflect(-V,N);
     R.y=max(R.y,.006);
-    vec4 reflected=mirrorMatrix*vec4(vWorld+R*36.,1.);
+    vec4 reflected=mirrorMatrix*vec4(vWorld-riverOrigin+R*36.,1.);
     vec2 mirrorUV=reflected.xy/max(.001,reflected.w);
     vec3 environment=texture2D(reflection,mirrorUV,-.35).rgb;
     float rim=max(abs(mirrorUV.x-.5),abs(mirrorUV.y-.5));
@@ -866,7 +868,7 @@ const fragmentShader = shared + /* glsl */`
     vec4 velocity = moving ? vHydro : flowAt(vGrid);
     float z = span.x+span.y*vGrid.y;
     vec2 st = vWorld.xz;
-    vec3 V = normalize(cameraPosition - vWorld);
+    vec3 V = normalize(cameraPosition+riverOrigin-vWorld);
     float tke = velocity.a;
     #ifdef HISTORY
       // Keep a material coordinate over an advancing lip. Sampling only
@@ -1268,7 +1270,7 @@ const fragmentShader = shared + /* glsl */`
   }
 
   void main() {
-    if(waterline && distance(cameraPosition,vWorld)<${portRadius.toFixed(4)})discard;
+    if(waterline && distance(cameraPosition+riverOrigin,vWorld)<${portRadius.toFixed(4)})discard;
     interfaceTag=waterline&&!gl_FrontFacing?.13:.43;
     vec3 colour=shadeRiver(.5 + .5*vClip.xy / vClip.w);
     gl_FragColor=vec4(colour,interfaceTag);
@@ -1315,7 +1317,7 @@ export function createWater(ctx) {
   froth.anisotropy=low?1:2;
   const span=sim.grid.span.value;
   const uniforms = {
-    sections:{value:returnSections(sim.grid,renderer)},
+    riverOrigin:ctx.origin,sections:{value:returnSections(sim.grid,renderer)},
     ...stones.uniforms, wavePackets:packets.uniform,rollerPace:packets.pace,
     floatPair:{value:new THREE.Vector4(0,-1e4,0,-1e4)},
     portPlane:{value:new Float32Array(3)},

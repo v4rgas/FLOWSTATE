@@ -60,7 +60,7 @@ export function softenSun(shader,texture,single=false,water=false){
   if(texture?.cloud){
     Object.assign(shader.uniforms,texture.cloud.uniforms);
     shader.vertexShader=cloudVertex+shader.vertexShader.replace('#include <project_vertex>',
-      'vSunBeam=cloudLight(transformed);\n#include <project_vertex>');
+      'vSunBeam=cloudLight((modelMatrix*vec4(transformed,1.)).xyz+riverOrigin);\n#include <project_vertex>');
     if(water)shader.vertexShader=shader.vertexShader.replace('#include <fog_vertex>',
       'vSunBeam=cloudLight(world);\n#include <fog_vertex>');
     shader.fragmentShader='varying float vSunBeam;\n'+shader.fragmentShader.replace('#include <lights_fragment_end>',`

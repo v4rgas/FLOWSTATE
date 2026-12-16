@@ -16,6 +16,7 @@ export function createAerial(frame,px,pass,target,draw) {
   const last=new T.Vector3(), previousLook=new T.Quaternion();
   // Clip-space motion of the opaque launch, including its roll, heave
   // and yaw. The camera-only reprojector leaves a moving boat behind.
+  const translation=new T.Matrix4();
   const priorBoat=new T.Matrix4(),localClip=new T.Matrix4();
   let trackedBoat=null;
   const u={
@@ -254,7 +255,9 @@ export function createAerial(frame,px,pass,target,draw) {
     u.shutter.value=(params.blur??.56)*T.MathUtils.clamp(1/(60*Math.max(.002,elapsed)),.34,1.28);
     u.zNearFar.value.set(camera.near,camera.far);
     u.lightDepth.value=sun.shadow.map.texture;
-    u.lightVP.value=sun.shadow.matrix;
+    // Post-processing history is in course space across origin shifts.
+    const {y,z}=ctx.origin.value;
+    u.lightVP.value.copy(sun.shadow.matrix).multiply(translation.makeTranslation(0,-y,-z));
     u.eye.value=camera.position;
     u.floorRef.value=level(camera.position.z);
     u.sunDir.value=ctx.sunDir;
