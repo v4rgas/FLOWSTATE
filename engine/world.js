@@ -1,7 +1,7 @@
 // The river course. World z is metres downstream, x metres across, y up.
 // `course(seed)` is the single owner of the channel: centre line, half
 // width, water level, rapids intensity, bed and boulders, and the planned
-// line that keeps every seed runnable. It has no THREE dependency, and every
+// line through the opening rapids. It has no THREE dependency, and every
 // query takes z or a z range, so a streaming world can ask for any window.
 export const clamp = (x, lo, hi) => Math.max(lo, Math.min(x,hi));
 export function smooth(a,b,x) {
@@ -55,9 +55,8 @@ const TYPES = {
   narrows: {len:[32,50], w:[5.4,6.8], depth:1.75, g:[.020,.032], r:[.6,.8],  rocks:.10, bend:.2},
 };
 export const sectionTypes = Object.keys(TYPES);
-// Markov transitions from each type at difficulty 0 and 1. Hard sections
-// (garden, ledge, narrows) become likelier as the run goes on, and a pool
-// or a bend usually follows one so the paddler can recover.
+// Weights for the baseline and increasingly technical transitions. Sections
+// with gardens, ledges and narrows become likelier as the run goes on.
 const EASY = {
   pool:    {train:.4, bend:.3, garden:.15, ledge:.1, narrows:.05},
   train:   {pool:.3, bend:.35, garden:.15, ledge:.1, narrows:.1},
@@ -389,7 +388,7 @@ export const rocks=river.rocksNear(ZMIN,160);
 // headless paddlers and a restart see the same rocks. Include the whole
 // hull on both sides of each obstacle for the substep contact queries.
 export const rockRow=2;
-export function collisionRows(){
+export function collisionRows(minTop=-Infinity){
   const rows=new Map();
   let base;
   const length=24;
@@ -399,6 +398,7 @@ export function collisionRows(){
       rows.clear();
       base=next;
       for(const r of river.rocksNear(base*rockRow-6,(base+length)*rockRow+6)){
+        if(r.y+r.ry<level(r.z)+minTop)continue;
         const reach=Math.max(r.rx,r.rz)+1.5;
         const lo=Math.floor((r.z-reach)/rockRow),hi=Math.floor((r.z+reach)/rockRow);
         for(let i=lo;i<=hi;i++){

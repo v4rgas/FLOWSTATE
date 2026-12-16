@@ -17,15 +17,26 @@ export function foliage(){
     g.lineTo(u,v)
     g.stroke()
   }
-  function cluster(x,y,r){
-    const shade=70+rand()*95
-    for(let i=0;i<28;i++){
-      const k=shade+rand()*65
-      g.fillStyle='rgb('+k*.85+','+k+','+k*.69+')'
-      g.beginPath()
-      g.ellipse(x+(rand()-.5)*r*2,y+(rand()-.5)*r*1.5,r*.35,r*.13,rand()*3,0,7)
-      g.fill()
+  // The forest atlas uses about 30,000 sprays. Rasterize a palette of
+  // sprays once, then stamp them at twig scale instead of tracing nearly
+  // a million coloured ellipses while the player waits.
+  const sprays=document.createElement('canvas'),leaf=random(79)
+  sprays.width=32*84
+  sprays.height=16*64
+  const ink=sprays.getContext('2d')
+  for(let i=0;i<512;i++){
+    const x=i%32*84+42,y=(i>>5)*64+32,shade=70+leaf()*95
+    for(let j=0;j<28;j++){
+      const k=shade+leaf()*65
+      ink.fillStyle='rgb('+k*.85+','+k+','+k*.69+')'
+      ink.beginPath()
+      ink.ellipse(x+(leaf()-.5)*56,y+(leaf()-.5)*42,9.8,3.64,leaf()*3,0,7)
+      ink.fill()
     }
+  }
+  function cluster(x,y,r){
+    const i=Math.floor(rand()*512),h=r*64/28
+    g.drawImage(sprays,i%32*84,(i>>5)*64,84,64,x-1.5*r,y-.5*h,3*r,h)
   }
   for(let tree=0;tree<6;tree++){
     const x=tree*320+160
@@ -84,29 +95,6 @@ export function frothMap(){
       const row=k=>sample(x,k)*(1-u+x)+sample(x+1,k)*(u-x)
       const noise=row(y)*(1-v+y)+row(y+1)*(v-y)
       pixels[4*(j*size+i)+channel]=193*noise+60*rand()
-    }
-  }
-  return filteredMap(pixels,size)
-}
-
-// Match the riverbed shader's 100 metre square centred on (8,201).
-export function contactMap(rocks){
-  const size=512,scale=size/100
-  const pixels=new Uint8Array(size*size*4)
-  for(const rock of rocks){
-    const x=(rock.x+42)*scale,z=(rock.z-151)*scale
-    const radius=Math.max(rock.rx,rock.rz)*scale*1.45
-    const c=Math.cos(rock.rot),s=Math.sin(rock.rot)
-    for(let j=Math.max(0,Math.floor(z-radius));j<Math.min(size,z+radius);j++){
-      for(let i=Math.max(0,Math.floor(x-radius));i<Math.min(size,x+radius);i++){
-        const dx=(i-x)/scale,dz=(j-z)/scale
-        const d=Math.hypot((dx*c-dz*s)/rock.rx,(dx*s+dz*c)/rock.rz)
-        const offset=(j*size+i)*4
-        for(let k=0;k<3;k++){
-          const shade=255*Math.min(1,Math.max(0,(1.38-.07*k-d)*1.8))
-          pixels[offset+k]=Math.max(pixels[offset+k],shade)
-        }
-      }
     }
   }
   return filteredMap(pixels,size)
