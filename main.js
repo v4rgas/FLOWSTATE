@@ -10,6 +10,16 @@ const axis=(minus,plus)=>held(plus)-held(minus)
 // A and D stroke on one side, W cruises on alternate sides and S strokes
 // backward, as a reverse sweep with A or D. Q and E hold a stern rudder,
 // Up and Down set its angle. Left and Right edge the hull, Space braces.
+// A standard gamepad: left stick X leans, LB and RB stroke, LT and RT
+// hold the rudders, right stick Y sets their angle, A cruises, B backs
+// and X braces.
+function pad(){
+  const p=[...navigator.getGamepads?.()??[]].find(p=>p?.mapping==='standard')
+  if(!p)return null
+  const b=i=>p.buttons[i]?.value>.3,dead=v=>Math.abs(v)>.15?v:0
+  return {stroke:{left:b(4),right:b(5)},cruise:b(0),back:b(1),rudder:{left:b(6),right:b(7)},
+    angle:-dead(p.axes[3]??0),lean:dead(p.axes[0]??0),brace:b(2)}
+}
 const input={
   index:3,
   controls(){
@@ -21,6 +31,16 @@ const input={
       brace:held('Space')
     }
     taps.clear()
+    const g=pad()
+    if(g){
+      for(const k of ['left','right']){
+        c.stroke[k]||=g.stroke[k]
+        c.rudder[k]||=g.rudder[k]
+      }
+      for(const k of ['cruise','back','brace'])c[k]||=g[k]
+      c.angle=Math.max(-1,Math.min(1,c.angle+g.angle))
+      c.lean=Math.max(-1,Math.min(1,c.lean+g.lean))
+    }
     return c
   }
 }
