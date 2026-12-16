@@ -4,6 +4,8 @@ import {createHydro,riverFlow} from './hydro.js';
 import {createLandscape} from './landscape.js';
 import {createForest} from './forest.js';
 import {createWater} from './water.js';
+import {streamValley} from './stream.js';
+import {river} from './world.js';
 import {createGame} from './kayak.js';
 import {createEffects} from './effects.js';
 import {setMedium} from './waterline.js';
@@ -37,6 +39,7 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   const ctx=createStage(canvas);
   const {camera,renderer}=ctx;
   function dispose(){
+    ctx.stream?.dispose();
     ctx.detach();
 
     renderer.dispose();
@@ -79,9 +82,11 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   await report(.36,'Preparing the water');
   ctx.water=createWater(ctx);
   const game=ctx.game=createGame(ctx,nav);
+  const stream=ctx.stream=streamValley(ctx);
+  const ready=stream.seek(0);
   ctx.effects=createEffects(ctx);
   assets.itemEnd('scene');
-  await loaded;check();
+  await Promise.all([loaded,ready]);check();
   if(missing.length)throw Error('Could not load '+missing.join(', '));
 
   const start=()=>{
@@ -91,15 +96,52 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
     ctx.water.clearFoam?.()
     ctx.invalidate(true)
   }
-  let time=0
+  let time=0,loading=false,survey=null
+  async function seek(z){
+    if(loading)return
+    loading=true
+    try{
+      await stream.seek(z)
+      sim.advance(z)
+      sim.reset()
+      sim.update(0,params)
+      ctx.water.clearFoam()
+      ctx.invalidate(true)
+    }finally{loading=false}
+  }
+  async function restart(){
+    if(loading)return
+    survey=null
+    await seek(0)
+    start()
+  }
+  // Inspect a distant section in the chase view without driving the hull
+  // through intervening obstacles. R returns to live physics.
+  if(new URLSearchParams(location.search).has('debug')){
+    game.survey=async (z,speed=0)=>{
+      await seek(z)
+      survey={z,speed}
+    }
+  }
+  function inspect(dt){
+    const z=survey.z+=dt*survey.speed,x=river.line(z),y=river.level(z)
+    sim.advance(z)
+    game.boat.position.set(x,y,z)
+    game.boat.rotation.set(0,Math.atan((river.line(z+2)-river.line(z-2))/4),0)
+    camera.position.set(river.line(z-5),river.level(z-5)+2.35,z-5)
+    camera.lookAt(river.line(z+2),y+.45,z+2)
+  }
   function frame(seconds){
     check()
+    if(loading)return
     const dt=Math.min(.08,Math.max(0,seconds))
     if(dt>0)ctx.measure(dt*1000)
     time+=dt
     sim.update(dt,params)
+    if(survey)inspect(dt)
+    else game.update(dt)
+    stream.update(game.boat.position.z)
     ctx.landscape.update(dt,time)
-    game.update(dt)
     ctx.forest.update(dt,time)
     setMedium(ctx,dt)
     ctx.water.update(dt,time)
@@ -151,5 +193,5 @@ export async function createSierra(canvas,input,{progress=()=>{},canDraw=()=>tru
   }
   check();
 
-  return {frame,game,dispose,restart:start,resize(){ctx.resize();game.fitChase();ctx.invalidate(true)}}
+  return {frame,game,dispose,restart,resize(){ctx.resize();game.fitChase();ctx.invalidate(true)}}
 }

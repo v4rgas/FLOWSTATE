@@ -7,7 +7,7 @@ import {softenSun} from './sun.js';
 import {hullLightGLSL} from './hull-light.js';
 import {shoreGain} from './swash.js';
 import {portRadius} from './waterline.js';
-import {reachIndices,createReachCuller} from './reach-culling.js';
+import {strips,reachIndices,createReachCuller} from './reach-culling.js';
 import {breakingGLSL} from './breaking.js';
 import {windowGLSL} from './dive.js';
 import * as THREE from '../node_modules/three/build/three.module.js';
@@ -20,7 +20,8 @@ import { makeFoam } from './foam.js';
 import { makeStones, stoneGLSL } from './stones.js';
 import { createRain } from './rain.js';
 import { makeWake,wakeCoordGLSL } from './wake.js';
-import { ZMIN, ZMAX, width, center, level, rapids, clamp, smooth, rocks } from './world.js';
+import {chunk,extent,edgeHeight} from './window.js';
+import { width, center, level, rapids, clamp, smooth, rocks } from './world.js';
 
 // One periodic tile supplies two wave slopes, an intensity field and the
 // distance to the nearest bubble edge. Built once, so all octaves mip cleanly.
@@ -173,7 +174,8 @@ function wakeTexture({zmin:ZMIN,span}, stones=rocks) {
 // One strip of the water surface. Rows follow the channel and columns
 // span the wetted width plus a 1.05 m margin over each bank, where the
 // bed depth test trims the mesh at the waterline.
-function reach(begin,end,dz,columns,span,first=0,total=columns) {
+function reach(base,dz,columns) {
+  const begin=base.z,end=begin+chunk;
   const rows=Math.ceil((end-begin)/dz),stride=columns+1;
   const n = (rows + 1) * stride;
   const index=reachIndices(rows,columns);
@@ -190,12 +192,12 @@ function reach(begin,end,dz,columns,span,first=0,total=columns) {
     const taper=(width(z+.08)-width(z-.08))/.16;
     for (let i = 0; i <= columns; i++) {
       const v = j * stride + i;
-      const dx = (2*(first+i)/total-1)*(w+1.05);
+      const dx = (2*i/columns-1)*(w+1.05);
       p[3*v] = x0 + dx;
-      p[3*v+1] = y;
-      p[3*v+2] = z;
+      p[3*v+1] = edgeHeight(y)-base.y;
+      p[3*v+2] = z-begin;
       uv[2*v] = .5 + .5 * dx / w;
-      uv[2*v+1] = (z - span.x) / span.y;
+      uv[2*v+1] = z/extent;
       profile[2*v] = dx;
       profile[2*v+1] = slope;
       section[2*v]=Math.min(255,Math.round(255*6/w));
@@ -208,6 +210,7 @@ function reach(begin,end,dz,columns,span,first=0,total=columns) {
   g.setAttribute('sectionData', new THREE.BufferAttribute(section, 2, true));
   g.setAttribute('profile', new THREE.BufferAttribute(profile, 2));
   g.setIndex(new THREE.BufferAttribute(index, 1));
+  g.userData.blocks=strips(g,columns,maxRollerShift);
   return g;
 }
 
@@ -284,13 +287,13 @@ const vertexShader = shared + /* glsl */`
   uniform vec2 deltaGrid;
   void main() {
     vec4 hydro = flowAt(uv);
-    vec2 st = position.xz;
+    vec3 world = (modelMatrix*vec4(position,1.)).xyz;
+    vec2 st = world.xz;
     float foamZone = hydro.a;
     float fade = 1. - smoothstep(.87, 1.02, abs(uv.x * 2. - 1.));
     vec4 swell = texture2D(atlas, st * vec2(.023, .042) + vec2(-.016,-.034)*clock);
     vec4 ripple = texture2D(atlas, st * vec2(.053,.067) + vec2(.013,-.087)*clock);
     float amp = (.038 + .21*foamZone) * fade;
-    vec3 world = position;
     // 1/(4 * half-width), and dx/dz at constant u. The factor four
     // includes the full width and the two-sided difference stencil.
     vec2 metric=vec2(sectionData.x/24.,(255.*sectionData.y-128.)/38.);
@@ -1292,7 +1295,11 @@ function rowSpacing(begin,end,low){
   return low?.71-.4*t:.43-.24*t;
 }
 // Each strip is one culling unit and stays below the 16-bit index limit.
-const stripLength=40;
+export function makeWaterChunk(base,low){
+  const spacing=rowSpacing(base.z,base.z+chunk,low);
+  const detailed=reach(base,spacing*(low?1.38:1),low?58:144);
+  return low?[detailed,reach(base,spacing*2.22,36)]:[detailed];
+}
 
 export function createWater(ctx) {
   const {scene, camera, renderer, sim, params, sunDir, reflection, refraction, low} = ctx;
@@ -1347,35 +1354,33 @@ export function createWater(ctx) {
   // Sample the same filtered depth attachment as trees and granite. On
   // High four bilinear comparisons reproduce the software PCF kernel.
   softenSun(material,ctx.sunDepth,low,true);
-  const columns = low ? 58 : 144;
-  // Maximum travel from the bounded orbital term in the vertex shader.
-  const reaches = createReachCuller(camera,renderer.domElement,aeration?maxRollerShift:0);
-  const strips=[];
-  const step=low?1.38:1;
-  for(let begin=ZMIN;begin<ZMAX;begin+=stripLength){
-    const end=Math.min(ZMAX,begin+stripLength);
-    const spacing=rowSpacing(begin,end,low);
-    const detailed=reach(begin,end,spacing*step,columns,span);
-    const segment=new THREE.Mesh(detailed,material);
-    segment.receiveShadow=true;
-    const coarse=low?reach(begin,end,spacing*2.22,36,span):detailed;
-    reaches.add(segment,columns,coarse,36);
-    group.add(segment);
-    strips.push({begin,end,geometry:detailed});
+  const columns=low?58:144;
+  const reaches=createReachCuller(camera,renderer.domElement);
+  const strips=new Map();
+  function attach(base,[geometry,coarse]){
+    const mesh=new THREE.Mesh(geometry,material);
+    mesh.position.copy(base);
+    mesh.receiveShadow=true;
+    const remove=reaches.add(mesh,coarse);
+    group.add(mesh);
+    strips.set(base.z,geometry);
+    return ()=>{
+      remove();
+      group.remove(mesh);
+      strips.delete(base.z);
+      if(rapid?.geometry===geometry){rapid.dispose();rapid=null;}
+    };
   }
   const crowns=makeCrowns(ctx,uniforms,aeration,group,crestAt);
   scene.add(group);
-  // The underwater view of a rapid builds its volume on the strip under
-  // the eye. Volumes stay cached, since a swimmer drifts back and forth.
-  const volumes=new Map();
   let rapid=null;
   function rapidAt(z){
-    const strip=strips.find(s=>z>=s.begin&&z<s.end)??strips[strips.length-1];
-    if(!volumes.has(strip))
-      volumes.set(strip,createRapidVolume(ctx,strip.geometry,columns,uniforms,vertexShader,shared,material.defines));
-    const next=volumes.get(strip);
-    if(rapid&&rapid!==next)rapid.clear();
-    return next;
+    const begin=Math.floor(z/chunk)*chunk,geometry=strips.get(begin);
+    if(rapid?.geometry!==geometry){
+      rapid?.dispose();
+      rapid=createRapidVolume(ctx,geometry,columns,uniforms,vertexShader,shared,material.defines);
+    }
+    return rapid;
   }
   function update(dt,time) {
     uniforms.rapidCamera.value=!!ctx.chute;
@@ -1473,7 +1478,7 @@ export function createWater(ctx) {
   // guard before the stage asks. Include the launch refinement, which
   // shares this material but has independent visibility.
   const reflects=mesh=>mesh.visible&&mesh.material===material;
-  return {group,get mirrorVisible(){return group.children.some(reflects);},get rapids(){return ctx.chute?rapid:null;},update,setMoving,invalidate,splash:stones.splash,clearStones:stones.clear, atlas:surface, wind, headSea:turn.headSea, surfaceAt, crestAt, packetUniform:packets.uniform,
+  return {group,attach,get mirrorVisible(){return group.children.some(reflects);},get rapids(){return ctx.chute?rapid:null;},update,setMoving,invalidate,splash:stones.splash,clearStones:stones.clear, atlas:surface, wind, headSea:turn.headSea, surfaceAt, crestAt, packetUniform:packets.uniform,
           wakeMap:local.map, wakeRegion:local.region, wakeResidual:local.residual, hullPose:uniforms.hullPose,
           motor:uniforms.motor,discharge:uniforms.discharge,inspectWake:local.inspect,
           inspectFoam:aeration?.inspect, clearFoam};

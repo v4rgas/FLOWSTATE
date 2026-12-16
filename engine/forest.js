@@ -1,9 +1,9 @@
 import {foliage} from './materials.js'
 import {softenSun} from './sun.js';
-import {installSpanCulling} from './cull.js';
+import {chunk} from './window.js'
 import * as THREE from '../node_modules/three/build/three.module.js'
-import { center, width, ground, rocks, noise, rand, smooth, level, rapids, ZMIN, ZMAX } from './world.js'
-import { terrainSampler, ridgeFogVertex, valleyFloor } from './landscape.js'
+import { center, width, ground, noise, rand, smooth, level, rapids, hash, river } from './world.js'
+import { ridgeFogVertex, valleyFloor } from './landscape.js'
 
 const { cos, sin, PI, abs, floor } = Math
 // Crown outlines of the six distant-tree textures, in height/width pairs.
@@ -32,7 +32,7 @@ function foliageShadow(_renderer,_mesh,_view,_shadow,_geometry,depth){depth.alph
 // of a crown rather than the orientation of its individual leaf planes.
 const vertexLayout=[['position',3],['normal',3],['color',3],['flutter',1],['uv',2],['billboard',1]]
 class Patch {
-  constructor(recordStem,recordTree){this.recordStem=recordStem;this.recordTree=recordTree}
+  constructor(base,recordTree){this.base=base;this.recordTree=recordTree}
   count = 0
   capacity = 0
   indices = []
@@ -51,7 +51,7 @@ class Patch {
   point(x,y,z, nx,ny,nz, tile,u,v, tint,light, movement,offset=0) {
     if(this.count===this.capacity)this.grow()
     const i=this.count++,j=i*3
-    this.position[j]=x;this.position[j+1]=y;this.position[j+2]=z
+    this.position[j]=x;this.position[j+1]=y-this.base.y;this.position[j+2]=z-this.base.z
     this.normal[j]=nx;this.normal[j+1]=ny;this.normal[j+2]=nz
     this.color[j]=tint[0]*light;this.color[j+1]=tint[1]*light;this.color[j+2]=tint[2]*light
     this.billboard[i]=offset
@@ -92,8 +92,7 @@ class Patch {
     const tree = tileIndex < 6
     if(tree && single && crop===0){
       this.recordTree(x+leanX,y+h,z+leanZ,w*.48)
-      // The distant billboards rotate about this same leaning axis.
-      this.recordStem([[x,y,z,.012*h],[x+leanX,y+h,z+leanZ,.02]])
+
       for(const [t,fraction] of outlines[tileIndex]){
         for(const side of [-1,1]){
           const s=side*fraction*.5
@@ -146,7 +145,7 @@ class Patch {
   // Tapering, curved stems. Carry the reference vector from ring to ring
   // so that the grain follows the bend of the limb without seams.
   stem(path, bark, sides=3) {
-    this.recordStem(path)
+
     const p=new THREE.Vector3(), tangent=new THREE.Vector3()
     const u=new THREE.Vector3(0,0,1), v=new THREE.Vector3()
     for(let j=0; j<path.length; j++) {
@@ -336,7 +335,7 @@ class Patch {
     ring(0.42,girth*0.68,0,0.83)
     if(!thin)ring(0.716,girth*0.36,.61,0.68)
     ring(0.999,girth*0.017,1,0.89)
-    this.recordStem(spine)
+
     this.recordTree(axisX(1),y+h,axisZ(1),radius)
 
     // Follow the actual bank slope, exposing the root flare of shore trees.
@@ -378,8 +377,7 @@ class Patch {
       const base=this.count
       const oy=y+h*f
       const ox=axisX(f), oz=axisZ(f)
-      this.recordStem([[ox+ax*girth*.53,oy,oz+az*girth*.53,r],
-        [ox+ax*length,oy+lift,oz+az*length,.004]])
+
       for(let j=0;j<3;j++){
         const u=2*j*PI/3
         this.point(ox+ax*girth*.53-az*sin(u)*r,oy+cos(u)*r,oz+az*girth*.53+ax*sin(u)*r,
@@ -471,12 +469,13 @@ function canopyMaterial(renderer, elapsed, low, sunDepth, blades=false,manager) 
       // they retain a full silhouette as the camera crosses the valley.
       if (billboard != 0.) {
         vec2 axis = position.xz - normalize(normal.xz) * abs(billboard);
-        vec2 toward = normalize(cameraPosition.xz - axis);
+        vec2 toward = normalize(cameraPosition.xz - (axis+modelMatrix[3].xz));
         transformed.xz = axis + billboard * vec2(toward.y, -toward.x);
       }
-      float breeze = sin(position.z * 0.23 + position.x * 0.21 - uGustTime * 1.48);
-      float ripple = sin(position.y * 1.41 + position.x * 2.17 - uGustTime * 3.83);
-      float gust = .68 + .29 * sin(.06*position.z + .14*position.x - .64*uGustTime);
+      vec3 anchor=(modelMatrix*vec4(position,1.)).xyz;
+      float breeze = sin(anchor.z * 0.23 + position.x * 0.21 - uGustTime * 1.48);
+      float ripple = sin(anchor.y * 1.41 + position.x * 2.17 - uGustTime * 3.83);
+      float gust = .68 + .29 * sin(.06*anchor.z + .14*position.x - .64*uGustTime);
       transformed.xz += flutter * vec2(breeze + ripple * .35, ripple * .44) * gust;
     `)
     shader.fragmentShader = shader.fragmentShader
@@ -535,13 +534,9 @@ function canopyMaterial(renderer, elapsed, low, sunDepth, blades=false,manager) 
   return material
 }
 
-export function createForest({scene,camera,renderer,landscape,low,sunDepth,assets},spatial=true) {
-  const group = new THREE.Group()
-  group.name = 'Riparian forest'
-  scene.add(group)
-  const elapsed = { value:0 }
-  const material = canopyMaterial(renderer,elapsed,low,sunDepth,false,assets)
-  const surfaceAt=terrainSampler(landscape?.bedGeo)
+export function makeForestChunk(group,low,base,rocks,surfaceAt){
+  const begin=base.z,end=begin+chunk,material='forest'
+  const stream=id=>rand(hash(id,river.seed,begin))
   const patches = new Map(), understory = new Map()
   function tuftPair(batch,x,y,z,w,h,angle,tile,tint,margin){
     // Where the bank runs obliquely to the valley, trace the taller fan
@@ -569,43 +564,15 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
     batch.tuft(x,y,z,w,h,angle,tile,tint,.32*h,surfaceAt)
     batch.tuft(x,y,z,w*1.32,h*.81,angle+2.23,tile===13?11:tile,tint,.46*h,surfaceAt)
   }
-  // Index the same tapered stem segments used to build the bark. No
-  // mesh raycasts on a moving camera, and leaves stay permeable.
   // Crown centres for directions outside the underwater camera image.
   // No branch planes or per-frame animation data are needed there.
   const crowns=[]
   function recordTree(x,y,z,r){
     if(abs(x-center(z))<80)crowns.push(x,y,z,r)
   }
-  const trunks=new Map()
-  function recordStem(path) {
-    for(let i=1;i<path.length;i++){
-      const [x,y,z,r]=path[i-1], [tx,ty,tz,tr]=path[i]
-      if(Math.max(z,tz)<ZMIN-50 || Math.min(z,tz)>ZMAX+50 || abs(x-center(z))>42)continue
-      const u=tx-x,v=ty-y,w=tz-z, inv=1/(u*u+v*v+w*w)
-      const segment={x,y,z,r,u,v,w,dr:tr-r,inv}
-      const pad=Math.max(r,tr)+.45
-      for(let a=floor((Math.min(x,tx)-pad)/4);a<=floor((Math.max(x,tx)+pad)/4);a++)
-        for(let b=floor((Math.min(z,tz)-pad)/4);b<=floor((Math.max(z,tz)+pad)/4);b++){
-          const key=b*128+a
-          if(!trunks.has(key))trunks.set(key,[])
-          trunks.get(key).push(segment)
-        }
-    }
-  }
-  function trunkAt(x,y,z) {
-    const nearby=trunks.get(floor(z/4)*128+floor(x/4))
-    if(!nearby)return false
-    for(const a of nearby){
-      const dx=x-a.x,dy=y-a.y,dz=z-a.z
-      const t=Math.max(0,Math.min(1,(dx*a.u+dy*a.v+dz*a.w)*a.inv))
-      if((dx-t*a.u)**2+(dy-t*a.v)**2+(dz-t*a.w)**2 < (a.r+t*a.dr+.42)**2)return true
-    }
-    return false
-  }
   function patch(x,z) {
-    const key = floor(z/71)*100 + floor(x/100)
-    if(!patches.has(key)) patches.set(key,new Patch(recordStem,recordTree))
+    const key = x<center(z)?-1:1
+    if(!patches.has(key)) patches.set(key,new Patch(base,recordTree))
     return patches.get(key)
   }
 
@@ -624,9 +591,9 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
         ((x-r.x)/(r.rx+pad))**2 + ((z-r.z)/(r.rz+pad))**2 < 1.02)
   }
 
-  const pick = rand(1437), shape = rand(5327), thinning=rand(9546)
+  const pick = stream(1437), shape = stream(5327), thinning=stream(9546)
   for(const side of [-1,1]) {
-    for(let row=ZMIN-92;row<ZMAX+70;row+=4.15) {
+    for(let row=begin;row<end;row+=4) {
       for(let col=0;col<150;col+=col<42 ? 4.45 : 7.5) {
         const z=row+pick()*3.92
         const distance=col+1.32+pick()*3.58
@@ -641,7 +608,7 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
         const warm=smooth(-.34,.46,noise(x*.061,z*.081))
         const tint = [shade*(.75+warm*.47+pick()*.24),shade*(.92+pick()*.19),shade*(.73+pick()*.32-.16*warm)]
         const batch=patch(x,z)
-        if(distance<16 && row>ZMIN-20 && row<ZMAX+20) {
+        if(distance<16) {
           batch.pine(x,y-0.12,z,h,tint,shape,low,distance<4.4 ? surfaceAt : null,0,low&&distance>=11)
         } else {
           const angle=shape()*PI
@@ -670,8 +637,8 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
   // aspen, one every 50-120 m of valley on alternating sides.
   const fir=0,pine=1,cottonwood=2,aspen=3
   const hues=[[.58,.82,1.06],[.92,.97,.76],[.52,.79,.78],[1.03,1.02,.65]]
-  const woods=rand(11276)
-  for(let cz=ZMIN-60+woods()*50;cz<ZMAX+80;cz+=50+70*woods()){
+  const woods=stream(11276)
+  for(let cz=begin+woods()*85;cz<end;cz+=50+70*woods()){
     const side=woods()<.5?-1:1
     const cx=center(cz)+side*(width(cz)+32+40*woods())
     const rx=12+18*woods(),rz=9+12*woods(),maximum=9+23*woods()
@@ -695,15 +662,15 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
     }
   }
   // Plant counts below are per 460 m of valley.
-  const span=(ZMAX-ZMIN)/460
+  const span=chunk/460
   // Clonal stands on damp terraces. Members of each stand share a crown
   // colour but grow at different rates and bend toward the open water.
   // A fifth of them stand right at the bank.
-  const grove=rand(71831)
+  const grove=stream(71831)
   for(const side of [-1,1]) {
     for(let j=0;j<41*span;j++) {
       const near=grove()<.2
-      const z0=ZMIN+18+grove()*(ZMAX-ZMIN-31)
+      const z0=begin+grove()*chunk
       const distance=1.6+grove()*(near?4:17)
       const gold=grove()**2
       const alder=grove()<.58
@@ -718,7 +685,7 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
         const h=size*(.47+grove()*.64), w=h*((alder? .62:.39)+grove()*.25)
         const tint=[.73+gold*.53,.89+grove()*.21,.79+grove()*.27]
         const batch=patch(x,z)
-        if(d<7.6 && z>ZMIN-20 && z<ZMAX+20) {
+        if(d<7.6) {
           batch.broadleaf(x,y-.079,z,h,w,tint,shape,side,low,alder,low&&d>=5.3)
         } else {
           const leanX=h*((grove()-.5)*.28-side*.087), leanZ=h*(grove()-.5)*.25
@@ -729,12 +696,12 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
     }
   }
   // Willow and young broadleaf clumps give way to low sedges at the water.
-  const r=rand(3025)
-  const bank=rand(923)
+  const r=stream(3025)
+  const bank=stream(923)
   for(const side of [-1,1]) {
     // Larger willows bend out over the quieter shallows, one every 15-30 m.
     // Stagger the leading shoots so their sprays drape toward the surface.
-    for(let z0=ZMIN+bank()*20;z0<ZMAX;z0+=15+15*bank()) {
+    for(let z0=begin+bank()*20;z0<end;z0+=15+15*bank()) {
       const height=3.5+bank()*3.37, kind=bank()
       for(let k=0;k<9;k++) {
         const z=z0+(bank()-.5)*k*.68
@@ -764,7 +731,7 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
       }
     }
     for(let i=0;i<1400*span;i++) {
-      const z=ZMIN+r()*(ZMAX-ZMIN)
+      const z=begin+r()*chunk
       const distance=0.61+22*r()**1.66
       const x=center(z)+side*(width(z)+distance)
       const y=surfaceAt(x,z)
@@ -775,7 +742,7 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
       const hue=r(), tint=[0.66+0.33*hue+gold*.72,0.81+gold*0.11,0.76+0.37*r()]
       const angle=r()*2*PI, w=h*(1.09+r()*0.79)
       const batch=patch(x,z)
-      if(distance<6.4 && z>ZMIN-20 && z<ZMAX+20 && h>.76) {
+      if(distance<6.4 && h>.76) {
         for(let k=0;k<3;k++) {
           const a=angle+k*2.24
           batch.spray(x,y-.12*h,z,w*.81,h*(k===0?1:.64+.24*r()),a,
@@ -787,7 +754,7 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
       }
     }
     for(let i=0;i<(low ? 6800 : 11200)*span;i++) {
-      const z=ZMIN+r()*(ZMAX-ZMIN)
+      const z=begin+r()*chunk
       const distance=0.21+10*r()**1.72
       const x=center(z)+side*(width(z)+distance), y=surfaceAt(x,z)
       if(y-level(z)<0.042 || blocked(x,y,z,0) || abs(ground(x,z+0.25)-y)>0.44) continue
@@ -799,8 +766,8 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
       const tint=[.91-.21*lush,.98,.79]
       const h=(.2+.57*r()+.21*lush)*(sedge?1.39:1)
       const angle=r()*2*PI, w=h*(1.44+r()*.73)
-      const band=floor(z/42)
-      if(!understory.has(band)) understory.set(band,new Patch(recordStem,recordTree))
+      const band=side
+      if(!understory.has(band)) understory.set(band,new Patch(base,recordTree))
       const batch=understory.get(band)
       if(distance>4.3){
         batch.foliage(x,y-h*.12,z,w,h,angle,tile,tint,0,0,.06*h,true)
@@ -808,31 +775,30 @@ export function createForest({scene,camera,renderer,landscape,low,sunDepth,asset
     }
   }
   for(const batch of patches.values()) batch.attach(group,material)
-  const details=[]
-  for(const [band,batch] of understory) {
+  for(const batch of understory.values()){
     const mesh=batch.attach(group,material)
     mesh.name='Sedges, ferns and lupines'
     mesh.geometry.userData.herbs=true
     mesh.castShadow=!low
-    details.push({mesh,z:42*(band+.5)})
   }
-  patches.clear()
-  understory.clear()
-  installSpanCulling(group,spatial)
-  return {group,trunkAt,crowns:new Float32Array(crowns),update(_dt,time){
+  return new Float64Array(crowns)
+}
+
+export function createForest({scene,camera,renderer,low,sunDepth,assets}){
+  const group=new THREE.Group()
+  group.name='Riparian forest'
+  scene.add(group)
+  const elapsed={value:0}
+  const material=canopyMaterial(renderer,elapsed,low,sunDepth,false,assets)
+  const crowns=[]
+  return {group,material,crowns,foliageShadow,update(_dt,time){
     elapsed.value=time
-    // Draw the nearest patches first. The cutouts reject hidden rock
-    // and bed samples before their terrain shaders need to run.
-    // The camera and its planar mirror share this ground position.
     const {x,z}=camera.position
-    for(const mesh of group.children) {
+    for(const mesh of group.children){
       const c=mesh.geometry.boundingSphere.center
-      const d2=(c.x-x)**2+(c.z-z)**2
-      mesh.renderOrder=-1/(1+d2)
+      const dz=mesh.position.z+c.z-z
+      mesh.renderOrder=-1/(1+(c.x-x)**2+dz*dz)
+      if(mesh.geometry.userData.herbs)mesh.visible=abs(dz)<(low?103:176)
     }
-    // Tiny grass sprays become subpixel in the distant valley. Cull these
-    // bands separately to preserve the full silhouettes of the trees.
-    for(const strip of details)
-      strip.mesh.visible=abs(camera.position.z-strip.z)<(low ? 103 : 176)
   }}
 }

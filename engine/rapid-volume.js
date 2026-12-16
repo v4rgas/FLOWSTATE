@@ -239,5 +239,8 @@ export function createRapidVolume(ctx,geometry,columns,uniforms,vertex,shared,de
       renderer.setRenderTarget(prev);
     }
   }
-  return {u,clear,update};
+  function dispose(){
+    for(const item of [surfaceA,surfaceB,a,b,mesh.material,advance.material,advance.geometry])item.dispose();
+  }
+  return {geometry,u,clear,update,dispose};
 }

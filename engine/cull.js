@@ -119,6 +119,12 @@ function interval(offsets,value){
   return lo;
 }
 
+export function prepareSpans(g,forest=false){
+  const {boxes,offsets}=spanBounds(g);
+  const levels=forest||g.userData.rockBar?standGrid(g,offsets,boxes):null;
+  return {boxes,offsets,levels};
+}
+
 export function installSpanCulling(group,forest=false) {
   const clip=new Matrix4(),volume=new Frustum();
   // Only the static meshes already assembled by the terrain or forest.
@@ -131,9 +137,7 @@ export function installSpanCulling(group,forest=false) {
        g.index.usage!==StaticDrawUsage ||
        mesh.onBeforeRender!==Object3D.prototype.onBeforeRender ||
        mesh.onAfterRender!==Object3D.prototype.onAfterRender)continue;
-    const {boxes,offsets}=spanBounds(g);
-    const whole=(forest||g.userData.rockBar)&&!g.groups.length&&!g.drawRange.start&&g.drawRange.count>=g.index.count;
-    const levels=whole?standGrid(g,offsets,boxes):null;
+    const {boxes,offsets,levels}=g.userData.spans??prepareSpans(g,forest);
     let start,count;
     mesh.onBeforeRender=function(_renderer,_scene,camera,geometry) {
       if(geometry!==g)return;
