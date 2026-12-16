@@ -47,31 +47,31 @@ const P = u => u<=0?0:u>=1?u-.5:u*u*u-u*u*u*u/2;
 // waves. rocks: mid-channel boulders per metre of river. bend: change in
 // the centre line's dx/dz across the section.
 const TYPES = {
-  pool:    {len:[34,58], w:[12,14.5], depth:1.55, g:[.002,.006], r:[0,.05],  rocks:.04, bend:.25},
+  chute:    {len:[34,58], w:[7.8,9.2], depth:.96, g:[.035,.05], r:[.72,.92], rocks:.10, bend:.25},
   train:   {len:[46,80], w:[8.6,10.4], depth:.95, g:[.030,.048], r:[.85,1],  rocks:.12, bend:.3},
   garden:  {len:[44,84], w:[10,12.4], depth:.88, g:[.034,.058], r:[.5,.72],  rocks:.55, bend:.3},
-  ledge:   {len:[34,48], w:[9,11],    depth:1.05, g:[.010,.018], r:[.35,.5], rocks:.18, bend:.2},
-  bend:    {len:[48,76], w:[10,12.4], depth:1.15, g:[.010,.020], r:[.15,.35],rocks:.12, bend:.95},
+  ledge:   {len:[34,48], w:[9,11],    depth:.97,  g:[.022,.034], r:[.5,.68], rocks:.18, bend:.2},
+  bend:    {len:[48,76], w:[9,10.8],  depth:.95, g:[.026,.040], r:[.55,.75],rocks:.12, bend:.95},
   narrows: {len:[32,50], w:[5.4,6.8], depth:1.75, g:[.020,.032], r:[.6,.8],  rocks:.10, bend:.2},
 };
 export const sectionTypes = Object.keys(TYPES);
 // Weights for the baseline and increasingly technical transitions. Sections
 // with gardens, ledges and narrows become likelier as the run goes on.
 const EASY = {
-  pool:    {train:.4, bend:.3, garden:.15, ledge:.1, narrows:.05},
-  train:   {pool:.3, bend:.35, garden:.15, ledge:.1, narrows:.1},
-  garden:  {pool:.4, bend:.3, train:.2, ledge:.1},
-  ledge:   {pool:.5, bend:.25, train:.25},
-  bend:    {train:.35, pool:.25, garden:.2, ledge:.1, narrows:.1},
-  narrows: {pool:.55, bend:.25, train:.2},
+  chute:    {train:.4, bend:.3, garden:.15, ledge:.1, narrows:.05},
+  train:   {chute:.3, bend:.35, garden:.15, ledge:.1, narrows:.1},
+  garden:  {chute:.4, bend:.3, train:.2, ledge:.1},
+  ledge:   {chute:.5, bend:.25, train:.25},
+  bend:    {train:.35, chute:.25, garden:.2, ledge:.1, narrows:.1},
+  narrows: {chute:.55, bend:.25, train:.2},
 };
 const HARD = {
-  pool:    {train:.2, garden:.3, ledge:.25, narrows:.15, bend:.1},
-  train:   {garden:.35, ledge:.25, narrows:.2, bend:.1, pool:.1},
-  garden:  {ledge:.3, train:.25, narrows:.2, bend:.1, pool:.15},
-  ledge:   {garden:.35, train:.25, pool:.2, narrows:.2},
+  chute:    {train:.2, garden:.3, ledge:.25, narrows:.15, bend:.1},
+  train:   {garden:.35, ledge:.25, narrows:.2, bend:.1, chute:.1},
+  garden:  {ledge:.3, train:.25, narrows:.2, bend:.1, chute:.15},
+  ledge:   {garden:.35, train:.25, chute:.2, narrows:.2},
   bend:    {garden:.35, ledge:.25, narrows:.2, train:.2},
-  narrows: {garden:.35, ledge:.25, pool:.25, bend:.15},
+  narrows: {garden:.35, ledge:.25, chute:.25, bend:.15},
 };
 // Section transitions blend over this length, m.
 const BLEND = 16;
@@ -79,7 +79,7 @@ const BLEND = 16;
 // downstream, relative to the channel axis (the current's direction).
 export const lineSlope = .25;
 // A logarithmic climb has no ceiling. Each doubling of distance adds
-// roughly the same challenge once the paddler is past the opening pools.
+// roughly the same challenge once the paddler is past the opening rapids.
 export const difficulty = z => Math.log1p(max(0,z)/1500);
 // Tributaries add discharge smoothly as the catchment grows.
 export const flowGain = z => 1+.32*difficulty(z)**2;
@@ -101,7 +101,7 @@ export function course(seed=1) {
   function pick(r,type,d) {
     const easy=EASY[type], hard=HARD[type], keys=new Set([...Object.keys(easy),...Object.keys(hard)]);
     // Increase the odds of hard water. Probabilities stay positive even
-    // after the difficulty passes one, with occasional recovery pools.
+    // after the difficulty passes one, with occasional straight chutes.
     let total=0;
     const weights=[...keys].map(k=>{
       const technical=k==='garden'||k==='ledge'||k==='narrows';
@@ -113,7 +113,7 @@ export function course(seed=1) {
     for (const [k,w] of weights) if ((u-=w)<=0) return k;
     return weights[weights.length-1][0];
   }
-  // Section 0 is the calm start pool, long enough to hold the whole tail
+  // Section 0 is the opening chute, long enough to hold the whole tail
   // behind the boat. Each next section depends only on the seed, its index
   // and the previous section, so the chain extends forward on demand.
   function make(i) {
@@ -122,7 +122,7 @@ export function course(seed=1) {
     const r = rand(hash(seed,id,1));
     const z0 = prev ? prev.z1 : -200;
     const d = difficulty(z0);
-    const type = prev ? pick(r,prev.type,d) : 'pool';
+    const type = prev ? pick(r,prev.type,d) : 'chute';
     const t = TYPES[type];
     const len = prev ? between(r,t.len) : 200+between(r,[30,42]);
     // Harder reaches are steeper and rockier.

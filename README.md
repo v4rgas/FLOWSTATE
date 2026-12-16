@@ -1,6 +1,6 @@
 # FLOWSTATE
 
-An endless whitewater kayak descent in the browser. Every run is a new river, built from a seed: pools, wave trains, boulder gardens, ledges, bends and narrows. The river gets harder the farther you go. The water is simulated, and the hull feels the current, the waves and the rocks. A hard hit throws you out of the boat. Lean too far and you capsize.
+An endless whitewater kayak descent in the browser. Every run is a new river, built from a seed: chutes, wave trains, boulder gardens, ledges, bends and narrows. The river gets harder the farther you go. The water is simulated, and the hull feels the current, the waves and the rocks. A hard hit throws you out of the boat. Lean too far and you capsize.
 
 Play it at [flowstate.v4rgas.com](https://flowstate.v4rgas.com).
 

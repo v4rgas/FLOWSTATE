@@ -4,7 +4,7 @@ import { center, level, width, clamp, smooth, river, ground } from './world.js';
 import { chuteMargin } from './waterline.js';
 import { buildBoat } from './paddler.js';
 import { stepHull, sampleFlow, collide, waterState, contactState } from './paddling.js';
-// Start in the calm pool at the head of the course.
+// Start in the chute at the head of the course.
 const origin=0;
 // A contact that cuts the hull's speed along its keel by more than this,
 // in m/s, throws the paddler out over the bow. Thigh braces hold through

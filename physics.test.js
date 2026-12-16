@@ -46,7 +46,7 @@ function inside(r,x,z){
   return Math.max(0,1-Math.sqrt(q))
 }
 // A large emergent boulder in open water.
-const boulder=rocks.find(r=>r.z>0&&r.z<150&&r.y+r.ry>level(r.z)+.3&&
+const boulder=river.rocksNear(0,600).find(r=>r.z>0&&r.y+r.ry>level(r.z)+.3&&
   Math.min(r.rx,r.rz)>.8&&Math.abs(r.x-center(r.z))<.5*width(r.z))
 
 test('a flat blade pushes only when it moves face-on',()=>{
@@ -143,7 +143,7 @@ test('an idle boat drifts down the channel clear of the granite',()=>{
   assert.equal(worst,0)
 })
 test('paddling reaches a downstream mark sooner than drifting',()=>{
-  const mark=2,arrive=keys=>{
+  const mark=18,arrive=keys=>{
     let at=Infinity
     run(keys,{seconds:4,each(game,t){
       if(game.boat.position.z>mark)at=Math.min(at,t)

@@ -51,9 +51,9 @@ test('every section type appears and gradients stay in bounds',()=>{
         assert.ok(g>=0&&g<.1,`gradient ${g} at ${z} (seed ${seed})`)
       }
     }
-    // The first 30 m are a calm pool.
-    assert.equal(c.section(0).type,'pool')
-    assert.ok(c.rapids(0)<.1)
+    // The launch and every transition stay in whitewater.
+    assert.equal(c.section(0).type,'chute')
+    for(let z=0;z<length;z+=2)assert.ok(c.rapids(z)>=.49)
   }
   assert.deepEqual([...seen].sort(),[...sectionTypes].sort())
 })
@@ -103,7 +103,7 @@ test('steep technical sections and boulder density keep increasing past 10 km',(
       drop+=c.level(z)-c.level(z+1000)
       rocks+=c.rocksNear(z,z+1000).length
     }
-    // Individual pools stay easy. Compare like-sized stretches across seeds.
+    // Compare like-sized stretches across seeds.
     const next=[hard/total,drop,rocks]
     assert.ok(next.every((x,i)=>x>prior[i]),`difficulty at ${z} m`)
     prior=next
@@ -216,5 +216,20 @@ test('adjacent worker chunks share terrain normals, water edges and forest cover
     const seam=edge(a,left[i],chunk)
     assert.ok(seam.length>30)
     assert.deepEqual(seam,edge(b,right[i],0))
+  }
+})
+
+test('the main current stays fast through the launch, bends and connecting chutes',()=>{
+  const sim=createHydro(),c=course(1)
+  sim.update(0,{flow:riverFlow})
+  for(const section of c.sectionsIn(0,1000)){
+    let sum=0,count=0
+    for(let z=Math.max(0,section.z0);z<section.z1;z+=2){
+      sim.advance(z)
+      sum+=sim.sample(c.line(z),z,{},true).vz
+      count++
+    }
+    // Local eddies can run backwards, but a whole section must carry the boat.
+    assert.ok(sum/count>4,section.type+' at '+section.z0+' averaged '+sum/count+' m/s')
   }
 })
