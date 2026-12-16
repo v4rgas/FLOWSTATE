@@ -1,15 +1,16 @@
+import {outfit} from './outfitting.js'
+import {createLake} from "./lake.js"
 import * as T from './node_modules/three/build/three.module.js'
 import {createKayak,water} from './physics.js'
 
 const renderer=new T.WebGLRenderer({antialias:true})
 document.body.append(renderer.domElement)
-const scene=new T.Scene(), camera=new T.PerspectiveCamera(48,1,.06,90)
-scene.background=new T.Color(0xd5edf2)
-scene.fog=new T.FogExp2(scene.background,.047)
+const scene=new T.Scene(), camera=new T.PerspectiveCamera(53,1,.06,450)
 const sun=new T.DirectionalLight(0xffefce,2.4)
-sun.position.set(4,6,8)
+sun.position.set(4,6,-2)
 scene.add(sun,new T.HemisphereLight(0xe8faff,0x84a4ae,1.8))
 function resize(){
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2))
   renderer.setSize(innerWidth,innerHeight)
   camera.aspect=innerWidth/innerHeight
   camera.updateProjectionMatrix()
@@ -17,9 +18,7 @@ function resize(){
 resize()
 addEventListener('resize',resize)
 
-const grid=new T.PlaneGeometry(96,96,240,240).rotateX(-Math.PI/2)
-const lake=new T.Mesh(grid,new T.MeshPhongMaterial({color:0x087886,specular:0xb2eded,shininess:65}))
-scene.add(lake)
+const updateLake=createLake(scene)
 const hull=new T.Group()
 scene.add(hull)
 const dark=0x182431,orange=0xff5716
@@ -39,9 +38,13 @@ for(let i=0;i<vertices.count;i++){
 }
 shell.geometry.computeVertexNormals()
 oval(hull,dark,0,.205,0,.31,.064,.56)
-const torso=oval(hull,0xffb626,0,.465,-.12,.215,.32,.15)
+const torso=new T.Group()
+torso.position.set(0,.48,-.12)
+hull.add(torso)
+oval(torso,0x155678,0,0,0,.219,.295,.148)
 oval(hull,dark,0,.79,-.08,.127,.155,.13)
 oval(hull,0xf2eee2,0,.863,-.08,.146,.115,.148)
+outfit(hull,shell,torso,oval)
 const paddle=new T.Group()
 hull.add(paddle)
 const up=new T.Vector3(0,1,0),axis=new T.Vector3()
@@ -58,23 +61,33 @@ function connect(part,a,b){
 const shaft=rod(.016)
 const arms=[-1,1].map(side=>{
   oval(paddle,orange,0,side*.963,0,.087,.243,.024)
-  return {side,upper:rod(.059),lower:rod(.046)}
+  oval(paddle,dark,0,side*.36,0,.05,.068,.05)
+  oval(paddle,0xffde94,0,side*.848,0,.072,.017,.026)
+  const upper=rod(.067),lower=rod(.052)
+  upper.material.color.setHex(0x155678)
+  lower.material.color.setHex(0x104461)
+  const joint=oval(hull,0x104461,0,0,0,.061,.061,.061)
+  const cap=oval(hull,0x155678,0,0,0,.077,.079,.079)
+  return {side,upper,lower,joint,cap}
 })
 function animate(phase){
   const s=Math.sin(phase),c=Math.cos(phase),drive=s*s,reach=2*s*c
-  torso.rotation.y=.377*Math.cos(phase-.16)
+  torso.rotation.set(.16+.035*Math.cos(2*phase-.36),.377*Math.cos(phase-.16),.086*s,'YXZ')
   paddle.position.set(-s*(.167-.25*c*c-.051*reach),.554-.062*drive,.283+.034*c*c+.054*reach)
   const dy=.813*s*(1+.17*c*c),dz=-c*(.539-.143*drive+.394*drive**4)
   axis.set(Math.sqrt(1-dy*dy-dz*dz),dy,dz)
   paddle.quaternion.setFromUnitVectors(up,axis)
   const along=d=>paddle.position.clone().addScaledVector(axis,d)
   connect(shaft,along(-.95),along(.95))
-  for(const {side,upper,lower} of arms){
+  for(const {side,upper,lower,joint,cap} of arms){
     const hand=along(side*.36)
-    const shoulder=new T.Vector3(side*.17,.62,-.11-side*.07*c)
+    const shoulder=new T.Vector3(side*.191,.136,0).applyQuaternion(torso.quaternion).add(torso.position)
+    cap.position.copy(shoulder)
     const elbow=shoulder.clone().lerp(hand,.48)
-    elbow.x+=side*.132
-    elbow.y-=.105
+    const arm=hand.clone().sub(shoulder)
+    const bend=new T.Vector3(side,-.8,-.55).projectOnPlane(arm).normalize()
+    elbow.addScaledVector(bend,Math.sqrt(Math.max(.001,.31**2-arm.lengthSq()*.25)))
+    joint.position.copy(elbow)
     connect(upper,shoulder,elbow)
     connect(lower,elbow,hand)
   }
@@ -99,12 +112,9 @@ renderer.setAnimationLoop(now=>{
   hull.position.set(x,y,z)
   hull.rotation.set(pitch,yaw,roll,'YXZ')
   animate(phase)
-  lake.position.set(Math.round(x/.4)*.4,0,Math.round(z/.4)*.4)
-  const p=grid.attributes.position
-  for(let i=0;i<p.count;i++)p.setY(i,water(p.getX(i)+lake.position.x,p.getZ(i)+lake.position.z,time))
-  p.needsUpdate=true
-  grid.computeVertexNormals()
-  camera.position.set(x-4.5*Math.sin(yaw),2.45,z-4.5*Math.cos(yaw))
-  camera.lookAt(x+Math.sin(yaw),.22,z+Math.cos(yaw))
+  const tip=paddle.localToWorld(new T.Vector3(0,axis.y>0?-1.18:1.18,0))
+  updateLake(kayak.state,tip.y<water(tip.x,tip.z,time)?tip:null)
+  camera.position.set(x-4.15*Math.sin(yaw),1.83,z-4.15*Math.cos(yaw))
+  camera.lookAt(x+Math.sin(yaw),.51,z+Math.cos(yaw))
   renderer.render(scene,camera)
 })
