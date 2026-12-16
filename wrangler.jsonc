@@ -1,0 +1,6 @@
+{
+  "name": "flowstate",
+  "compatibility_date": "2026-12-01",
+  "assets": {"directory": "./dist"},
+  "routes": [{"pattern": "flowstate.v4rgas.com", "custom_domain": true}]
+}

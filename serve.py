@@ -2,13 +2,10 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# Only serve the local kayak and its runtime dependencies.
-files = {
-    '/', '/index.html', '/kayak.svg', '/main.js', '/outfitting.js',
-    *('/'+str(p) for pattern in ['engine/*.js','terrain/*.webp'] for p in Path('.').glob(pattern)),
-    '/node_modules/three/build/three.module.js',
-    '/node_modules/three/build/three.core.js',
-}
+# Only serve the files the browser loads, listed in site.txt. build.mjs
+# copies the same list for deployment.
+patterns = Path('site.txt').read_text().split()
+files = {'/', *('/'+str(p) for pattern in patterns for p in Path('.').glob(pattern))}
 
 
 class Preview(SimpleHTTPRequestHandler):
