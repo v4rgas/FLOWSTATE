@@ -2,7 +2,7 @@
 // live pressure waves on top. The bed is fixed: grain mixes and turbidity
 // come from the course and are computed once. See MODEL.md for the
 // discretization.
-import {river, flowGain, center, width, level, depth, clamp, smooth, rapids, noise} from './world.js';
+import {river, flowGain, jetScale, center, width, level, depth, clamp, smooth, rapids, noise} from './world.js';
 import {createShedding} from './shedding.js';
 import {createRockCurrent} from './rock-current.js';
 import {grainSizes as sizes,coverDepth} from './entrainment.js';
@@ -249,6 +249,7 @@ export function createHydro(z=0) {
       const after=row===start+nz-1?0:(slot(j+1)-j)*stride;
       const L=before===0||after===0?dz:2*dz;
       const cellWidth=dx[j],Q=60*flow*gains[j];
+      const scale=jetScale(gains[j]),jet=13*scale,side=6*scale;
       const rowRoughness=.016+.30*riffle[j]*intensity;
       for(let i=0;i<nx;i++) {
         const p=j*stride+i, k=j*nx+i;
@@ -260,8 +261,8 @@ export function createHydro(z=0) {
         const v=speed*bankSlope[k]+lateral/h;
         const f=wet[k]=smooth(0,.18,grid.depth[k]);
         // Bounded tracers in thin films.
-        meanZ[k]=(13*Math.tanh(speed/13)+eddyZ0[k]*intensity)*f;
-        meanX[k]=(6*Math.tanh(v/6)+eddyX0[k]*intensity)*f;
+        meanZ[k]=(jet*Math.tanh(speed/jet)+eddyZ0[k]*intensity)*f;
+        meanX[k]=(side*Math.tanh(v/side)+eddyX0[k]*intensity)*f;
         const rough=roughness[k]=rowRoughness+(.58*wake[k]+.48*bow[k])*intensity;
         // The independent-phase second moment sets the bed shear for the
         // suspended load. Keep instantaneous velocity for boats and foam.

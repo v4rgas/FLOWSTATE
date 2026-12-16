@@ -286,9 +286,10 @@ const vertexShader = shared + /* glsl */`
   uniform vec2 deltaGrid;
   void main() {
     vec4 hydro = flowAt(uv);
+    // Displace and project in metres from the floating origin. Only
+    // textures and wave phases need absolute coordinates.
     vec3 localPoint=(modelMatrix*vec4(position,1.)).xyz;
-    vec3 world=localPoint+riverOrigin;
-    vec2 st = world.xz;
+    vec2 st=localPoint.xz+riverOrigin.xz;
     float foamZone = hydro.a;
     float fade = 1. - smoothstep(.87, 1.02, abs(uv.x * 2. - 1.));
     vec4 swell = texture2D(atlas, st * vec2(.023, .042) + vec2(-.016,-.034)*clock);
@@ -297,17 +298,17 @@ const vertexShader = shared + /* glsl */`
     // 1/(4 * half-width), and dx/dz at constant u. The factor four
     // includes the full width and the two-sided difference stencil.
     vec2 metric=vec2(sectionData.x/24.,(255.*sectionData.y-128.)/38.);
-    world.y+=hydro.z*fade+amp*(swell.b+ripple.b-1.);
+    localPoint.y+=hydro.z*fade+amp*(swell.b+ripple.b-1.);
     #ifdef SPECTRAL
     float strength=fade*windForce*(1.-.72*foamZone);
     float swellHeight=texture2D(windHeight,st/26.4).r;
-    world.y += swellHeight*.88*strength;
+    localPoint.y += swellHeight*.88*strength;
     #else
     // The portable path keeps a few gravity components on the mesh.
     vec3 waveS,waveC;
     gravityWaves(st,clock,headSea,waveS,waveC);
     vec3 ampW = vec3(.014,.011,.009)*fade*windForce*(.68+.57*swell.b)*(1.-.72*foamZone);
-    world.y += dot(waveS,ampW);
+    localPoint.y += dot(waveS,ampW);
     vec3 dW = waveC*ampW;
     #endif
     // Six overlapping groups travel across each standing jump. Reuse
@@ -318,7 +319,7 @@ const vertexShader = shared + /* glsl */`
     vec2 slope=packet.xy;
     float grade=profile.y;
     vRoll=packet.z;
-    world.y += vRoll;
+    localPoint.y += vRoll;
     #ifdef HISTORY
       // Only a breaking crown carries a raised layer of froth. Modulate
       // its thickness with the local upstroke, never the lake swell.
@@ -332,8 +333,8 @@ const vertexShader = shared + /* glsl */`
         float p=hydro.z+vRoll+boil.b;
         vec3 fold=lipFold(atlas,st,clock,p,boil,live,swell.b,ripple.b);
         float rise=.82*rollerRise(p,boil,live)+fold.z;
-        world.xz+=.81*rollerShift(packet.xy,live,hydro.xy,p,boil);
-        world.y+=rise;
+        localPoint.xz+=.81*rollerShift(packet.xy,live,hydro.xy,p,boil);
+        localPoint.y+=rise;
         float lip=live*smoothstep(.068,.2,p);
         slope+=fold.xy+lip*.537*packet.xy;
         vRoll+=.44*rise;
@@ -345,14 +346,14 @@ const vertexShader = shared + /* glsl */`
         vec3 fold=lipFold(atlas,st,clock,p,boil,live,swell.b,ripple.b);
         float rise=rollerRise(p,boil,live)+fold.z;
         slope+=fold.xy;
-        world.xz+=rollerShift(packet.xy,live,hydro.xy,p,boil);
-        world.y+=rise;
+        localPoint.xz+=rollerShift(packet.xy,live,hydro.xy,p,boil);
+        localPoint.y+=rise;
         vec2 along=hydro.xy*inversesqrt(1.+dot(hydro.xy,hydro.xy));
         float lip=live*smoothstep(.068,.2,p);
         slope+=lip*(.42*packet.xy+.65*along*min(0.,dot(along,packet.xy)));
         vRoll+=.44*rise;
       #endif
-      world.y+=boilHeight;
+      localPoint.y+=boilHeight;
       vRoll+=boilHeight;
     #endif
 
@@ -367,34 +368,34 @@ const vertexShader = shared + /* glsl */`
       vPlane.xz -= vec2(dot(dW,vec3(.88,-1.5,.21)),dot(dW,vec3(1.87,1.23,3.11)));
     #endif
     if(wakeRegion.z>0.){
-      vec2 q=wakeCoord(world.xz);
+      vec2 q=wakeCoord(localPoint.xz+riverOrigin.xz);
       float d=max(abs(q.x),abs(q.y));
       // Displace the broad part of each diverging wake on the mesh. The
       // pixel pass samples the uncropped gradients at full tile resolution.
-      if(d<.5)world.y+=texture2D(wakeMap,.5+q).r*wakeGain(world.xz)*fade;
+      if(d<.5)localPoint.y+=texture2D(wakeMap,.5+q).r*wakeGain(localPoint.xz+riverOrigin.xz)*fade;
     }
     // A rising lip can reach the near plane even at the river's 66 cm
     // flight floor. Ease the highest crests close to the lens, except
     // in the chute view, which looks through the rapid on purpose.
-    float high=world.y-riverOrigin.y-cameraPosition.y+.311;
+    float high=localPoint.y-cameraPosition.y+.311;
     if(!rapidCamera && high>0.){
-      vec2 d=world.xz-riverOrigin.xz-cameraPosition.xz;
+      vec2 d=localPoint.xz-cameraPosition.xz;
       float r2=dot(d,d);
       if(r2<.98*.98){
         float lens=1.-smoothstep(.31*.31,.98*.98,r2);
         // At the centre the excess tends to 9.5 cm, leaving 21.6 cm
         // of headroom. Apply the same derivative to the broad slope.
         float t=high/(high+.095);
-        world.y-=lens*high*t;
+        localPoint.y-=lens*high*t;
         vPlane.xz*=1.-lens*t*(2.-t);
         vPlane=normalize(vPlane);
       }
     }
-    vWorld = world;
+    vWorld=localPoint+riverOrigin;
     vGrid = uv;
-    vec2 rel = world.xz - hullPose.xy;
+    vec2 rel=vWorld.xz-hullPose.xy;
     vHull = vec2(dot(rel,vec2(hullPose.w,-hullPose.z)),dot(rel,hullPose.zw));
-    vec4 worldPosition=vec4(world-riverOrigin,1.);
+    vec4 worldPosition=vec4(localPoint,1.);
     vec4 mvPosition = viewMatrix * worldPosition;
     vec3 transformedNormal = mat3(viewMatrix) * vPlane;
     vClip = projectionMatrix * mvPosition;
